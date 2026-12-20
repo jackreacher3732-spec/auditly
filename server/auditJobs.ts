@@ -5,7 +5,7 @@ import type { RequestHandler } from "express";
 import { auditJobs, auditRateLimits, auditSchedules } from "../drizzle/schema";
 import type { AuditReport } from "../shared/audit";
 import type { AuditCadence, AuditJobSummary, AuditReportHeader } from "../shared/jobs";
-import { getDb } from "./db";
+import { getDb, hasDatabaseConfig } from "./db";
 import { advanceAuditCrawl, crawlFinished, DEEP_CRAWL_LIMIT, finishDeepCrawl, initializeDeepCrawl, normalizeInputUrl, type AuditCrawlState } from "./audit";
 
 const DAY = 86_400_000;
@@ -16,7 +16,8 @@ const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 type Row = typeof auditJobs.$inferSelect;
 
 export function jobCapabilities() {
-  return { deepAudit: Boolean(process.env.DATABASE_URL), scheduled: Boolean(process.env.DATABASE_URL && (process.env.AUDIT_WORKER_SECRET?.length ?? 0) >= 32),
+  const databaseReady = hasDatabaseConfig();
+  return { deepAudit: databaseReady, scheduled: Boolean(databaseReady && (process.env.AUDIT_WORKER_SECRET?.length ?? 0) >= 32),
     deepLimit: DEEP_CRAWL_LIMIT };
 }
 export function ownerHash(token: string) {
