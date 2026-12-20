@@ -249,7 +249,7 @@ export default function AuditReport() {
           <p className="pdf-cover-date">Scanned {scannedDate} · {report.crawl.complete ? "Complete discoverable crawl" : "Partial crawl"} · {report.summary.pagesScanned} pages scanned</p>
           <div className="pdf-cover-stats">
             <div><strong>{report.score}<small>/100</small></strong><span>Overall score</span></div>
-            <div><strong>{report.summary.pagesScanned}</strong><span>Pages checked</span></div>
+            <div><strong>{report.summary.pagesScanned}</strong><span>Pages scanned</span></div>
             <div><strong>{issueCount}</strong><span>Actionable findings</span></div>
             <div><strong>{report.crawl.brokenLinks}</strong><span>Broken links</span></div>
           </div>
@@ -326,7 +326,7 @@ export default function AuditReport() {
                 <p>{item.details}</p>
                 {item.evidence && <p className="pdf-check-evidence"><strong>Evidence:</strong> {item.evidence}</p>}
                 {item.status !== "pass" && <p className="pdf-check-recommendation"><strong>Recommended action:</strong> {item.recommendation}</p>}
-                {urls.length > 0 && <p className="pdf-check-urls"><strong>Affected pages ({urls.length}):</strong> {urls.slice(0, 2).join(" · ")}{urls.length > 2 ? ` · and ${urls.length - 2} more in the online report` : ""}</p>}
+                {urls.length > 0 && <div className="pdf-check-urls"><strong>Affected pages ({urls.length}):</strong><ul>{urls.map(url => <li key={url}><a href={url}>{url}</a></li>)}</ul></div>}
               </article>;
             })}
           </div>
