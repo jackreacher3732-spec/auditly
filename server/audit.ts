@@ -488,6 +488,36 @@ async function analyzePage(url: string, deadline: number): Promise<PageResult> {
   const noindex = /\bnoindex\b/.test(`${robotsMeta} ${xRobots}`);
   const pageChecks: AuditCheck[] = [];
 
+  const htmlOpening = html.match(/<html\\b[^>]*>/i)?.[0] ?? "";
+  const documentLanguage = attribute(htmlOpening, "lang")?.toLowerCase() ?? "";
+  const languageValid = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(documentLanguage);
+  pageChecks.push(check("document-language", "Document language", "Technical SEO", languageValid ? "pass" : "warning", "low",
+    languageValid ? "The HTML document declares the language as " + documentLanguage + "." : "The HTML document is missing a valid lang attribute.",
+    "Add the correct BCP 47 language tag to the root html element, for example lang=\"en\".", final,
+    documentLanguage || "No html lang attribute"));
+
+  const hasMetaCharset = /<meta\\b[^>]*\\bcharset\\s*=\\s*["']?[a-z0-9._-]+/i.test(html);
+  const hasHeaderCharset = /\\bcharset\\s*=/i.test(fetched.headers.get("content-type") ?? "");
+  const charsetDeclared = hasMetaCharset || hasHeaderCharset;
+  pageChecks.push(check("character-encoding", "Character encoding", "Technical SEO", charsetDeclared ? "pass" : "warning", "low",
+    charsetDeclared ? "A character encoding is declared in the HTML or HTTP response." : "No character encoding declaration was found in the HTML or HTTP response.",
+    "Declare UTF-8 with a meta charset tag near the start of the document or send a charset in the Content-Type header.", final,
+    hasMetaCharset ? "HTML meta charset" : hasHeaderCharset ? "HTTP Content-Type charset" : undefined));
+
+  const unlabeledAnchors = elementBlocks(html, "a").filter(block => {
+    const hasNamedAttribute = Boolean(attribute(block.opening, "aria-label") || attribute(block.opening, "aria-labelledby") || attribute(block.opening, "title"));
+    const hasText = Boolean(textOnly(block.inner));
+    const hasImageAlt = /<img\\b[^<>]*\\balt\\s*=\\s*["'][^"']+["']/i.test(block.inner);
+    const hasSvgName = /<svg\\b[^<>]*\\baria-label\\s*=|<title\\b[^<>]*>[^<]+<\\/title>/i.test(block.inner);
+    return !hasNamedAttribute && !hasText && !hasImageAlt && !hasSvgName;
+  });
+  pageChecks.push(check("link-accessible-name", "Links with no accessible name", "Technical SEO", unlabeledAnchors.length ? "warning" : "pass", "low",
+    unlabeledAnchors.length
+      ? unlabeledAnchors.length + " link" + (unlabeledAnchors.length === 1 ? " has" : "s have") + " no visible text, accessible label, or image alt text."
+      : "Every analyzed link has visible text or an accessible label.",
+    "Give each link descriptive visible text or an accessible name so visitors and assistive technology can identify its destination.", final,
+    unlabeledAnchors.slice(0, 5).map(block => attribute(block.opening, "href") ?? "(no href)").join(" · ") || undefined));
+
   const titleStatus: AuditStatus = !title ? "fail" : title.length < 30 || title.length > 60 ? "warning" : "pass";
   pageChecks.push(check("page-title", "Title tag", "On-page SEO", titleStatus, "high",
     !title ? "No title tag was found." : `The title contains ${title.length} characters.`,
