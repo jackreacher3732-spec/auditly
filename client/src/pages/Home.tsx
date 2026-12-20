@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -50,7 +50,16 @@ export default function Home() {
   const capabilities = trpc.audit.capabilities.useQuery();
   const [mode, setMode] = useState<"quick" | "deep">("quick");
   const [storageError, setStorageError] = useState("");
+  const [quickProgress, setQuickProgress] = useState(0);
   const pending = audit.isPending || deep.isPending;
+
+  useEffect(() => {
+    if (!audit.isPending) return;
+    const timer = window.setInterval(() => {
+      setQuickProgress(progress => Math.min(92, progress + 1));
+    }, 450);
+    return () => window.clearInterval(timer);
+  }, [audit.isPending]);
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -61,8 +70,10 @@ export default function Home() {
       } catch (error) { setStorageError(error instanceof Error ? error.message : "Workspace unavailable."); }
       return;
     }
+    setQuickProgress(7);
     audit.mutate({ url: url.trim() }, {
       onSuccess: report => { void saveQuickReport(report); navigate("/report"); },
+      onError: () => setQuickProgress(0),
     });
   };
 
@@ -104,6 +115,11 @@ export default function Home() {
                     {pending ? <><LoaderCircle size={17} className="spin" /> {mode === "deep" ? "Starting…" : "Scanning…"}</> : <>{mode === "deep" ? "Start deep audit" : "Run free audit"} <ArrowRight size={17} /></>}
                   </button>
                 </div>
+                {audit.isPending && <div className="quick-progress" role="status" aria-live="polite">
+                  <div className="quick-progress-heading"><span>Scanning pages and preparing your report</span><strong>{quickProgress}%</strong></div>
+                  <progress value={quickProgress} max={100} aria-label={`Estimated scan progress: ${quickProgress}%`} />
+                  <p>Progress is an estimate; slower websites can take longer to respond.</p>
+                </div>}
                 <div className="audit-mode">
                   <label><input type="radio" name="mode" checked={mode === "quick"} onChange={() => setMode("quick")} disabled={pending} /> Quick · 25 pages</label>
                   <label><input type="radio" name="mode" checked={mode === "deep"} onChange={() => setMode("deep")} disabled={pending || !capabilities.data?.deepAudit} /> Deep · {capabilities.data?.deepLimit ?? 100} pages</label>
