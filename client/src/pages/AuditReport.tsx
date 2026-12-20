@@ -325,7 +325,7 @@ export default function AuditReport() {
                 <div className="pdf-check-top"><div><span>{item.category}</span><h3>{item.title}</h3></div><strong>{config.label}{item.status === "warning" || item.status === "fail" ? " · " + item.severity : ""}</strong></div>
                 <p>{item.details}</p>
                 {item.evidence && <p className="pdf-check-evidence"><strong>Evidence:</strong> {item.evidence}</p>}
-                <p className="pdf-check-recommendation"><strong>Recommended action:</strong> {item.recommendation}</p>
+                {item.status !== "pass" && <p className="pdf-check-recommendation"><strong>Recommended action:</strong> {item.recommendation}</p>}
                 {urls.length > 0 && <p className="pdf-check-urls"><strong>Affected pages ({urls.length}):</strong> {urls.slice(0, 2).join(" · ")}{urls.length > 2 ? ` · and ${urls.length - 2} more in the online report` : ""}</p>}
               </article>;
             })}
