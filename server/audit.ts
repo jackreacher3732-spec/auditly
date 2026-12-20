@@ -1091,33 +1091,38 @@ return true;
     "Publish an XML sitemap containing canonical, indexable pages and reference it from robots.txt.", baseUrl,
     sitemapValid ? sitemap.url : undefined));
 
-  const sitemapHttpIssues = pages.filter(page => sitemapSet.has(page.url) && page.statusCode >= 400);
-  globalChecks.push(check("sitemap-url-http-status", "Sitemap URLs with HTTP errors", sitemapHttpIssues.length
+  const sitemapCrawledPages = pages.filter(page => sitemapSet.has(page.url));
+  const sitemapHttpIssues = sitemapCrawledPages.filter(page => page.statusCode >= 400);
+  const sitemapHttpStatus: AuditStatus = sitemapHttpIssues.length
     ? sitemapHttpIssues.some(page => page.statusCode === 404 || page.statusCode === 410) ? "fail" : "warning"
-    : "pass", sitemapHttpIssues.length ? "high" : "low",
+    : sitemapCrawledPages.length ? "pass" : "info";
+  globalChecks.push(check("sitemap-url-http-status", "Sitemap URLs with HTTP errors", sitemapHttpStatus, sitemapHttpIssues.length ? "high" : "low",
     sitemapHttpIssues.length
       ? `${sitemapHttpIssues.length} crawled URL${sitemapHttpIssues.length === 1 ? " listed" : "s listed"} in the sitemap returned an HTTP error.`
-      : sitemap.locs.length ? "No HTTP error was found on sitemap URLs that this scan successfully checked." : "No sitemap URLs were available to check.",
+      : sitemapCrawledPages.length ? "No HTTP error was found on the sitemap URLs this scan successfully checked." : "No sitemap URL was successfully crawled for an HTTP status check.",
     "Fix server errors on important sitemap pages, and remove permanently missing URLs from the sitemap.",
-    sitemapHttpIssues[0]?.url ?? baseUrl,
+    sitemapHttpIssues[0]?.url ?? sitemapCrawledPages[0]?.url ?? baseUrl,
     sitemapHttpIssues.slice(0, 5).map(page => `HTTP ${page.statusCode} ${page.url}`).join(" · ") || undefined));
 
-  const sitemapNoindexPages = pages.filter(page => sitemapSet.has(page.url) && page.checks.some(item => item.id === "indexability" && item.status === "fail"));
-  globalChecks.push(check("sitemap-noindex", "Noindex pages listed in sitemap", sitemapNoindexPages.length ? "warning" : "pass", sitemapNoindexPages.length ? "high" : "low",
+  const sitemapNoindexPages = sitemapCrawledPages.filter(page => page.checks.some(item => item.id === "indexability" && item.status === "fail"));
+  globalChecks.push(check("sitemap-noindex", "Noindex pages listed in sitemap", sitemapNoindexPages.length ? "warning" : sitemapCrawledPages.length ? "pass" : "info", sitemapNoindexPages.length ? "high" : "low",
     sitemapNoindexPages.length
       ? `${sitemapNoindexPages.length} crawled sitemap URL${sitemapNoindexPages.length === 1 ? " has" : "s have"} a noindex directive.`
-      : sitemap.locs.length ? "No noindex directive was found on sitemap pages this scan successfully checked." : "No sitemap URLs were available to check.",
+      : sitemapCrawledPages.length ? "No noindex directive was found on sitemap URLs this scan successfully checked." : "No sitemap URL was successfully crawled for an indexability check.",
     "Remove noindex URLs from the sitemap, or remove the noindex directive if the page should appear in search results.",
-    sitemapNoindexPages[0]?.url ?? baseUrl,
+    sitemapNoindexPages[0]?.url ?? sitemapCrawledPages[0]?.url ?? baseUrl,
     sitemapNoindexPages.slice(0, 5).map(page => page.url).join(" · ") || undefined));
 
   const sitemapBlockedByRobots = sitemapOnlyUrls.filter(isRobotsBlocked);
-  globalChecks.push(check("robots-blocked-sitemap-urls", "Sitemap URLs blocked by robots.txt", sitemapBlockedByRobots.length ? "warning" : crawlComplete ? "pass" : "info", sitemapBlockedByRobots.length ? "high" : "low",
+  const robotsSitemapStatus: AuditStatus = sitemapBlockedByRobots.length ? "warning" : sitemapSet.size && crawlComplete ? "pass" : "info";
+  globalChecks.push(check("robots-blocked-sitemap-urls", "Sitemap URLs blocked by robots.txt", robotsSitemapStatus, sitemapBlockedByRobots.length ? "high" : "low",
     sitemapBlockedByRobots.length
       ? `${sitemapBlockedByRobots.length} sitemap URL${sitemapBlockedByRobots.length === 1 ? " is" : "s are"} blocked by robots.txt rules.`
-      : crawlComplete ? "No sitemap URL was blocked by robots.txt." : "No blocked sitemap URL was identified, but this crawl was partial so some sitemap paths may not have been checked.",
+      : !sitemapSet.size ? "No sitemap URLs were available to compare with robots.txt rules."
+        : crawlComplete ? "No sitemap URL was blocked by robots.txt."
+          : "No blocked sitemap URL was identified, but this crawl was partial so some sitemap paths may not have been checked.",
     "If these pages should be indexed, adjust robots.txt to allow crawling; if the block is intentional, remove those URLs from the sitemap.",
-    sitemapBlockedByRobots[0] ?? baseUrl,
+    sitemapBlockedByRobots[0] ?? sitemapCrawledPages[0]?.url ?? baseUrl,
     sitemapBlockedByRobots.slice(0, 5).join(" · ") || undefined));
 
   globalChecks.push(check("orphan-pages", "Orphan pages", "Technical SEO", orphanPages ? (crawlComplete ? "warning" : "info") : crawlComplete ? "pass" : "info", orphanPages ? "high" : "low",
