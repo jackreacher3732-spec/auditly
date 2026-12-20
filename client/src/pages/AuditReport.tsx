@@ -326,7 +326,7 @@ export default function AuditReport() {
                 <p>{item.details}</p>
                 {item.evidence && <p className="pdf-check-evidence"><strong>Evidence:</strong> {item.evidence}</p>}
                 <p className="pdf-check-recommendation"><strong>Recommended action:</strong> {item.recommendation}</p>
-                {urls.length > 0 && <p className="pdf-check-urls"><strong>Affected URLs ({urls.length}):</strong> {urls.join(" · ")}</p>}
+                {urls.length > 0 && <p className="pdf-check-urls"><strong>Affected pages ({urls.length}):</strong> {urls.slice(0, 2).join(" · ")}{urls.length > 2 ? ` · and ${urls.length - 2} more in the online report` : ""}</p>}
               </article>;
             })}
           </div>
