@@ -1,4 +1,3 @@
-import { jsxLocPlugin } from "@builder.io/vite-plugin-jsx-loc";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import fs from "node:fs";
@@ -155,6 +154,14 @@ function vitePluginManusDebugCollector(): Plugin {
 function vitePluginPublicPlatformConfig(): Plugin {
   return {
     name: "manus-public-platform-config",
+    // Inject after Vite's HTML bundling pass: this classic runtime script must
+    // execute before the deferred client module and is emitted separately.
+    transformIndexHtml: {
+      order: "post",
+      handler() {
+        return [{ tag: "script", attrs: { src: "/api/platform/config.js" }, injectTo: "head-prepend" }];
+      },
+    },
     configureServer(server) {
       server.middlewares.use("/api/platform/config.js", (_req, res) => {
         res.setHeader("Content-Type", "application/javascript");
@@ -168,7 +175,7 @@ function vitePluginPublicPlatformConfig(): Plugin {
   };
 }
 
-const plugins = [vitePluginPublicPlatformConfig(), react(), tailwindcss(), jsxLocPlugin(), vitePluginManusDebugCollector()];
+const plugins = [vitePluginPublicPlatformConfig(), react(), tailwindcss(), vitePluginManusDebugCollector()];
 
 export default defineConfig({
   plugins,

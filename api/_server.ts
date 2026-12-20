@@ -1,5 +1,6 @@
 import "dotenv/config";
 import express from "express";
+import { enforceApiBodyLimit, MAX_API_BODY_BYTES } from "../server/_core/requestLimits";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "../server/_core/oauth";
 import { publicPlatformScript } from "../server/_core/publicConfig";
@@ -7,9 +8,6 @@ import { appRouter } from "../server/routers";
 import { createContext } from "../server/_core/context";
 
 const app = express();
-
-app.use(express.json({ limit: "50mb" }));
-app.use(express.urlencoded({ limit: "50mb", extended: true }));
 
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok" });
@@ -25,9 +23,12 @@ registerOAuthRoutes(app);
 
 app.use(
   "/api/trpc",
+  enforceApiBodyLimit,
   createExpressMiddleware({
     router: appRouter,
     createContext,
+    maxBodySize: MAX_API_BODY_BYTES,
+    maxBatchSize: 5,
   })
 );
 

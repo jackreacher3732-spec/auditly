@@ -1,5 +1,9 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { createGunzip, createInflate, createBrotliDecompress } from "node:zlib";
+import { AUDIT_BUDGET_MS, deadlineSignal, remainingMs, withSignal } from "./auditBudget";
 import { TRPCError } from "@trpc/server";
 import { runPageSpeedDiagnostics } from "./pagespeed";
 import type {
@@ -12,13 +16,14 @@ import type {
 } from "../shared/audit";
 
 const MAX_RESPONSE_BYTES = 1_200_000;
-const MAX_CRAWL_PAGES = 250;
+const MAX_CRAWL_PAGES = 25;
+const MAX_LINK_CHECKS = 80;
+const MAX_DISCOVERED_LINKS = 2_000;
 const CRAWL_BATCH_SIZE = 6;
-const MAX_SITEMAP_DOCUMENTS = 20;
+const MAX_SITEMAP_DOCUMENTS = 8;
 const MAX_SITEMAP_URLS = 10_000;
-const REQUEST_TIMEOUT_MS = 7_000;
 const USER_AGENT = "AuditlySiteAudit/1.0 (public SEO diagnostics)";
-const AUDIT_REPORT_VERSION = 4;
+const AUDIT_REPORT_VERSION = 5;
 const categories: AuditCategory[] = [
   "On-page SEO",
   "Technical SEO",
@@ -41,24 +46,44 @@ type PageResult = {
   page: AuditPage;
   checks: AuditCheck[];
   anchors: string[];
-  html: string;
   headers: Headers;
   finalUrl: string;
+  truncated: boolean;
 };
 
 type StructuredDataResult = { types: string[]; errors: string[]; missing: string[] };
 
-function schemaTypes(value: unknown): string[] {
-  if (!value || typeof value !== "object") return [];
+function schemaTypes(value: unknown, depth = 0): string[] {
+  if (!value || typeof value !== "object" || depth > 20) return [];
   const record = value as Record<string, unknown>;
   const raw = record["@type"];
   const own = Array.isArray(raw) ? raw.filter(item => typeof item === "string") as string[] : typeof raw === "string" ? [raw] : [];
-  const graph = Array.isArray(record["@graph"]) ? record["@graph"].flatMap(schemaTypes) : [];
+  const graph = Array.isArray(record["@graph"]) ? record["@graph"].slice(0, 100).flatMap(item => schemaTypes(item, depth + 1)) : [];
   return [...own, ...graph];
 }
 
+// Scan opening and closing tags once, rather than backtracking across the
+// rest of a malformed document for each unterminated opening tag.
+function elementBlocks(html: string, tagName: string): Array<{ opening: string; inner: string }> {
+  const tags = new RegExp(`<\\/?${tagName}\\b[^<>]*>`, "gi");
+  const blocks: Array<{ opening: string; inner: string }> = [];
+  let opening: { text: string; end: number } | null = null;
+  for (const match of html.matchAll(tags)) {
+    if (match[0].startsWith("</")) {
+      if (opening) blocks.push({ opening: opening.text, inner: html.slice(opening.end, match.index) });
+      opening = null;
+    } else {
+      opening = { text: match[0], end: match.index + match[0].length };
+    }
+    if (blocks.length >= 1000) break;
+  }
+  return blocks;
+}
+
 function validateStructuredData(html: string): StructuredDataResult {
-  const scripts = [...html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].map(match => match[1]?.trim() ?? "");
+  const scripts = elementBlocks(html, "script")
+    .filter(block => attribute(block.opening, "type")?.toLowerCase() === "application/ld+json")
+    .slice(0, 50).map(block => block.inner.trim());
   const types: string[] = [];
   const errors: string[] = [];
   const missing: string[] = [];
@@ -99,6 +124,7 @@ const failInput = (message: string): never => {
 function normalizeInputUrl(raw: string): URL {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 2048) return failInput("Enter a website URL (up to 2,048 characters).");
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && !/^https?:\/\//i.test(trimmed)) return failInput("Only public HTTP and HTTPS websites can be audited.");
   const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   let parsed: URL;
   try {
@@ -157,7 +183,7 @@ function ipv6Words(address: string): number[] | null {
   return left.map(part => Number.parseInt(part, 16));
 }
 
-function isPublicIp(address: string): boolean {
+export function isPublicIp(address: string): boolean {
   const version = isIP(address);
   if (version === 4) return ipv4IsPublic(address);
   if (version !== 6) return false;
@@ -169,120 +195,146 @@ function isPublicIp(address: string): boolean {
   }
   // Only globally routable unicast addresses in 2000::/3 are accepted.
   if ((words[0] & 0xe000) !== 0x2000) return false;
-  if (words[0] === 0x2001 && words[1] === 0x0db8) return false; // documentation range
+  // Exclude special-purpose, documentation and transition ranges.
+  if (words[0] === 0x2001 && (words[1] < 0x0200 || words[1] === 0x0db8)) return false;
+  if (words[0] === 0x2002 || (words[0] & 0xfff0) === 0x3ff0) return false;
   return true;
 }
 
-async function assertPublicHttpUrl(url: URL): Promise<void> {
+export async function resolvePublicAddress(url: URL, signal: AbortSignal): Promise<{ address: string; family: number }> {
+  signal.throwIfAborted();
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error("The destination is not HTTP or HTTPS.");
   }
   if (url.username || url.password || (url.port && url.port !== "80" && url.port !== "443")) {
     throw new Error("The destination URL is not permitted.");
   }
-  const hostname = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
   if (!hostname || hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local") || hostname.endsWith(".internal")) {
     throw new Error("Private or local hostnames cannot be audited.");
   }
   if (isIP(hostname)) {
     if (!isPublicIp(hostname)) throw new Error("Private or reserved IP addresses cannot be audited.");
-    return;
+    return { address: hostname, family: isIP(hostname) };
   }
   let records: Array<{ address: string; family: number }>;
   try {
-    records = await lookup(hostname, { all: true, verbatim: true });
+    records = await withSignal(lookup(hostname, { all: true, verbatim: true }), signal);
   } catch {
     throw new Error("The domain could not be resolved. Check the URL and try again.");
   }
   if (!records.length || records.some(record => !isPublicIp(record.address))) {
     throw new Error("The domain resolves to a private or reserved IP address and cannot be audited.");
   }
+  signal.throwIfAborted();
+  return records.find(record => record.family === 4) ?? records[0];
 }
 
-async function readResponseText(response: Response): Promise<{ text: string; bytes: number; truncated: boolean }> {
-  const reader = response.body?.getReader();
-  if (!reader) return { text: "", bytes: 0, truncated: false };
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  let truncated = false;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      const remaining = MAX_RESPONSE_BYTES - size;
-      if (value.byteLength > remaining) {
-        chunks.push(value.slice(0, Math.max(0, remaining)));
-        size = MAX_RESPONSE_BYTES;
-        truncated = true;
-        await reader.cancel();
-        break;
+// Use the exact validated DNS address for the socket, rather than resolving twice.
+// The original hostname remains in the Host header and TLS certificate/SNI check.
+async function requestPublic(
+  url: URL,
+  method: "GET" | "HEAD",
+  signal: AbortSignal,
+): Promise<{ status: number; headers: Headers; text: string; bytes: number; truncated: boolean }> {
+  const { address, family } = await resolvePublicAddress(url, signal);
+  return new Promise((resolve, reject) => {
+    const request = url.protocol === "https:" ? httpsRequest : httpRequest;
+    const req = request(url, {
+      method,
+      signal,
+      agent: false,
+      family,
+      lookup: (_hostname, options, callback) => {
+        if (options.all) callback(null, [{ address, family }]);
+        else callback(null, address, family);
+      },
+      headers: {
+        "user-agent": USER_AGENT,
+        accept: "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5",
+        "accept-encoding": "identity",
+      },
+    }, res => {
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(res.headers)) {
+        if (Array.isArray(value)) value.forEach(item => headers.append(name, item));
+        else if (value !== undefined) headers.set(name, value);
       }
-      chunks.push(value);
-      size += value.byteLength;
-    }
-  } finally {
-    try { reader.releaseLock(); } catch { /* response already closed */ }
-  }
-  const combined = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { text: new TextDecoder("utf-8", { fatal: false }).decode(combined), bytes: size, truncated };
+      const status = res.statusCode ?? 0;
+      const finish = (chunks: Buffer[], bytes: number, truncated: boolean) => {
+        resolve({ status, headers, text: Buffer.concat(chunks, bytes).toString("utf8"), bytes, truncated });
+      };
+      res.on("error", reject);
+      if (method === "HEAD" || ([301, 302, 303, 307, 308].includes(status) && headers.has("location"))) {
+        finish([], 0, false);
+        res.destroy();
+        return;
+      }
+      // Some servers compress despite requesting identity. Limit decoded bytes too.
+      const encoding = headers.get("content-encoding")?.toLowerCase();
+      const decoder = encoding === "gzip" ? createGunzip() : encoding === "deflate" ? createInflate() : encoding === "br" ? createBrotliDecompress() : null;
+      if (encoding && encoding !== "identity" && !decoder) {
+        reject(new Error("Unsupported response encoding."));
+        res.destroy();
+        return;
+      }
+      const body = decoder ? res.pipe(decoder) : res;
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      body.on("error", error => { reject(error); res.destroy(); });
+      body.on("data", (chunk: Buffer) => {
+        const remaining = MAX_RESPONSE_BYTES - bytes;
+        if (chunk.length > remaining) {
+          chunks.push(chunk.subarray(0, remaining));
+          bytes += remaining;
+          finish(chunks, bytes, true);
+          body.destroy();
+          res.destroy();
+        } else {
+          chunks.push(chunk);
+          bytes += chunk.length;
+        }
+      });
+      body.on("end", () => finish(chunks, bytes, false));
+      // A deadline must also terminate decoding if the response stalls.
+      const abort = () => {
+        reject(signal.reason);
+        body.destroy();
+        res.destroy();
+      };
+      signal.addEventListener("abort", abort, { once: true });
+      body.on("close", () => signal.removeEventListener("abort", abort));
+      if (signal.aborted) abort();
+    });
+    req.on("error", reject);
+    req.end();
+  });
 }
 
-async function fetchPublic(urlText: string, method: "GET" | "HEAD" = "GET"): Promise<FetchResult> {
+export async function fetchPublic(urlText: string, deadline: number, method: "GET" | "HEAD" = "GET"): Promise<FetchResult> {
   let current: URL;
   try { current = new URL(urlText); } catch { throw new Error("An invalid link was found during the crawl."); }
   const redirects: string[] = [];
   const startedAt = Date.now();
+  // One deadline covers DNS, connection, all redirects, AND the complete body.
+  const signal = deadlineSignal(deadline);
   for (let hop = 0; hop <= 5; hop += 1) {
-    await assertPublicHttpUrl(current);
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    let response: Response;
-    try {
-      response = await fetch(current.href, {
-        method,
-        redirect: "manual",
-        signal: controller.signal,
-        headers: {
-          "user-agent": USER_AGENT,
-          accept: "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5",
-        },
-      });
-    } catch (error) {
-      const message = error instanceof Error && error.name === "AbortError"
-        ? "The website took too long to respond."
-        : "The website could not be reached. Check that the URL is public and try again.";
-      throw new Error(message);
-    } finally {
-      clearTimeout(timeout);
-    }
+    signal.throwIfAborted();
+    if (current.href.length > 2048) throw new Error("Destination URL is too long.");
+    const response = await requestPublic(current, method, signal);
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location");
-      if (!location) {
-        const content = method === "HEAD" ? { text: "", bytes: 0, truncated: false } : await readResponseText(response);
-        return { status: response.status, headers: response.headers, body: content.text, finalUrl: current.href, redirects, elapsedMs: Date.now() - startedAt, bytes: content.bytes, truncated: content.truncated };
+      if (location) {
+        if (hop >= 5) throw new Error("This website has too many redirects to audit safely.");
+        current = new URL(location, current);
+        redirects.push(current.href);
+        continue;
       }
-      if (hop >= 5) throw new Error("This website has too many redirects to audit safely.");
-      await response.body?.cancel().catch(() => undefined);
-      current = new URL(location, current);
-      redirects.push(current.href);
-      continue;
     }
-    const content = method === "HEAD" ? { text: "", bytes: 0, truncated: false } : await readResponseText(response);
     return {
-      status: response.status,
-      headers: response.headers,
-      body: content.text,
-      finalUrl: current.href,
-      redirects,
-      elapsedMs: Date.now() - startedAt,
-      bytes: content.bytes,
-      truncated: content.truncated,
+      status: response.status, headers: response.headers, body: response.text,
+      finalUrl: current.href, redirects, elapsedMs: Date.now() - startedAt,
+      bytes: response.bytes, truncated: response.truncated,
     };
   }
   throw new Error("This website has too many redirects to audit safely.");
@@ -299,11 +351,23 @@ function decodeEntities(value: string): string {
 }
 
 function textOnly(html: string): string {
-  return decodeEntities(html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
-    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
-    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, " ")
-    .replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+  // Keep processing linear even for repeated, unclosed raw-text elements.
+  let cursor = 0;
+  let ignored: string | null = null;
+  const parts: string[] = [];
+  for (const match of html.matchAll(/<(\/?)(script|style|noscript|svg)\b[^<>]*>/gi)) {
+    const name = match[2].toLowerCase();
+    if (!ignored && !match[1]) {
+      parts.push(html.slice(cursor, match.index));
+      ignored = name;
+    } else if (ignored === name && match[1]) {
+      ignored = null;
+      cursor = match.index + match[0].length;
+      parts.push(" ");
+    }
+  }
+  if (!ignored) parts.push(html.slice(cursor));
+  return decodeEntities(parts.join("").replace(/<[^<>]+>/g, " ").replace(/\s+/g, " ").trim());
 }
 
 function attribute(tag: string, name: string): string | undefined {
@@ -313,12 +377,11 @@ function attribute(tag: string, name: string): string | undefined {
 }
 
 function tagTexts(html: string, tagName: string): string[] {
-  const expression = new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}\\s*>`, "gi");
-  return [...html.matchAll(expression)].map(match => textOnly(match[1] ?? ""));
+  return elementBlocks(html, tagName).map(block => textOnly(block.inner));
 }
 
 function getMetaContent(html: string, key: string, attributeName: "name" | "property" = "name"): string | undefined {
-  const tags = html.match(/<meta\b[^>]*>/gi) ?? [];
+  const tags = html.match(/<meta\b[^<>]*>/gi) ?? [];
   for (const tag of tags) {
     if (attribute(tag, attributeName)?.toLowerCase() === key.toLowerCase()) return attribute(tag, "content");
   }
@@ -326,7 +389,7 @@ function getMetaContent(html: string, key: string, attributeName: "name" | "prop
 }
 
 function getCanonicalLinks(html: string): string[] {
-  const tags = html.match(/<link\b[^>]*>/gi) ?? [];
+  const tags = html.match(/<link\b[^<>]*>/gi) ?? [];
   return tags.flatMap(tag => {
     const rel = (attribute(tag, "rel") ?? "").toLowerCase().split(/\s+/);
     return rel.includes("canonical") ? [attribute(tag, "href") ?? ""] : [];
@@ -334,19 +397,19 @@ function getCanonicalLinks(html: string): string[] {
 }
 
 function getAnchors(html: string, baseUrl: string): string[] {
-  const tags = html.match(/<a\b[^>]*>/gi) ?? [];
+  const tags = html.match(/<a\b[^<>]*>/gi) ?? [];
   const found: string[] = [];
   for (const tag of tags) {
     const href = attribute(tag, "href");
     if (!href || /^(?:#|mailto:|tel:|javascript:|data:)/i.test(href)) continue;
     try {
       const target = new URL(href, baseUrl);
-      if (target.protocol !== "http:" && target.protocol !== "https:") continue;
+      if ((target.protocol !== "http:" && target.protocol !== "https:") || target.username || target.password || target.href.length > 2048) continue;
       target.hash = "";
       found.push(target.href);
     } catch { /* ignore malformed links */ }
   }
-  return [...new Set(found)];
+  return [...new Set(found)].slice(0, MAX_DISCOVERED_LINKS);
 }
 
 function check(
@@ -360,7 +423,7 @@ function check(
   url: string,
   evidence?: string,
 ): AuditCheck {
-  return { id, title, category, status, severity, details, recommendation, affectedPages: 1, exampleUrl: url, ...(evidence ? { evidence } : {}) };
+  return { id, title, category, status, severity, details: details.slice(0, 600), recommendation, affectedPages: 1, exampleUrl: url, ...(evidence ? { evidence: evidence.slice(0, 400) } : {}) };
 }
 
 function gradeFor(score: number): string {
@@ -380,13 +443,13 @@ function scoreChecks(items: AuditCheck[]): number {
   return Math.max(0, Math.round(((max - lost) / max) * 100));
 }
 
-async function analyzePage(url: string): Promise<PageResult> {
-  const fetched = await fetchPublic(url);
+async function analyzePage(url: string, deadline: number): Promise<PageResult> {
+  const fetched = await fetchPublic(url, deadline);
   const html = fetched.body;
   const final = fetched.finalUrl;
   const contentType = fetched.headers.get("content-type") ?? "";
   const isLikelyHtml = /text\/html|application\/xhtml\+xml/i.test(contentType) || /<html\b|<head\b/i.test(html);
-  const fetchUsable = fetched.status >= 200 && fetched.status < 400 && isLikelyHtml && html.trim().length > 120;
+  const fetchUsable = fetched.status >= 200 && fetched.status < 300 && isLikelyHtml && html.trim().length > 120;
   if (!fetchUsable) {
     const reason = fetched.status >= 400
       ? `The URL returned HTTP ${fetched.status}; its response was not analyzed as page SEO.`
@@ -408,14 +471,14 @@ async function analyzePage(url: string): Promise<PageResult> {
       inboundInternalLinks: 0,
       orphan: false,
     };
-    return { page: unavailablePage, checks: [unavailableCheck], anchors: [], html, headers: fetched.headers, finalUrl: final };
+    return { page: unavailablePage, checks: [unavailableCheck], anchors: [], headers: fetched.headers, finalUrl: final, truncated: fetched.truncated };
   }
-  const title = tagTexts(html, "title")[0] ?? "";
-  const description = getMetaContent(html, "description") ?? "";
+  const title = (tagTexts(html, "title")[0] ?? "").slice(0, 300);
+  const description = (getMetaContent(html, "description") ?? "").slice(0, 500);
   const h1s = tagTexts(html, "h1");
   const h2s = tagTexts(html, "h2");
   const wordCount = textOnly(html).split(/\s+/).filter(Boolean).length;
-  const images = html.match(/<img\b[^>]*>/gi) ?? [];
+  const images = html.match(/<img\b[^<>]*>/gi) ?? [];
   const missingAlt = images.filter(tag => attribute(tag, "alt") === undefined || attribute(tag, "alt") === "").length;
   const canonicalLinks = getCanonicalLinks(html);
   const canonical = canonicalLinks[0] ?? "";
@@ -519,7 +582,7 @@ async function analyzePage(url: string): Promise<PageResult> {
       canonicalEvidence = `${canonicalUrl} · current page HTTP ${fetched.status}`;
     } else {
       try {
-        const target = await fetchPublic(canonicalUrl);
+        const target = await fetchPublic(canonicalUrl, deadline);
         canonicalEvidence = `${canonicalUrl} → HTTP ${target.status}${target.finalUrl !== canonicalUrl ? ` → ${target.finalUrl}` : ""}`;
         if (target.status === 404 || target.status === 410) {
           addCanonicalFinding("fail", `The canonical target returns HTTP ${target.status}.`, "Point the canonical tag to a live, indexable page or restore the intended destination.");
@@ -567,7 +630,7 @@ async function analyzePage(url: string): Promise<PageResult> {
     isHttps ? "The audited page was served over HTTPS with a valid TLS connection." : "The page ended on an unencrypted HTTP URL.",
     "Serve the site over HTTPS and redirect HTTP visitors to the secure version.", final));
 
-  const mixedResources = [...html.matchAll(/<(?:img|script|iframe|audio|video|source|link)\b[^>]*>/gi)]
+  const mixedResources = [...html.matchAll(/<(?:img|script|iframe|audio|video|source|link)\b[^<>]*>/gi)]
     .map(match => match[0])
     .filter(tag => {
       const urlValue = attribute(tag, tag.toLowerCase().startsWith("<link") ? "href" : "src");
@@ -619,7 +682,7 @@ async function analyzePage(url: string): Promise<PageResult> {
     inboundInternalLinks: 0,
     orphan: false,
   };
-  return { page, checks: pageChecks, anchors, html, headers: fetched.headers, finalUrl: final };
+  return { page, checks: pageChecks, anchors, headers: fetched.headers, finalUrl: final, truncated: fetched.truncated };
 }
 
 function uniqueInternalUrls(values: string[], base: string): string[] {
@@ -627,19 +690,19 @@ function uniqueInternalUrls(values: string[], base: string): string[] {
   return [...new Set(values)].filter(value => {
     try {
       const parsed = new URL(value);
-      if (parsed.origin !== baseUrl.origin) return false;
+      if (parsed.origin !== baseUrl.origin || parsed.username || parsed.password || parsed.href.length > 2048) return false;
       if (/\.(?:pdf|jpg|jpeg|png|gif|webp|svg|css|js|zip|mp4|mp3|woff2?)(?:$|\?)/i.test(parsed.pathname)) return false;
       return true;
     } catch { return false; }
   });
 }
 
-async function readRobots(baseUrl: string): Promise<{ result: FetchResult | null; error?: string }> {
-  try { return { result: await fetchPublic(new URL("/robots.txt", baseUrl).href) }; }
+async function readRobots(baseUrl: string, deadline: number): Promise<{ result: FetchResult | null; error?: string }> {
+  try { return { result: await fetchPublic(new URL("/robots.txt", baseUrl).href, deadline) }; }
   catch (error) { return { result: null, error: error instanceof Error ? error.message : "robots.txt could not be fetched." }; }
 }
 
-async function readSitemap(baseUrl: string, robotsText: string): Promise<{ result: FetchResult | null; url: string; locs: string[]; documents: number }> {
+async function readSitemap(baseUrl: string, robotsText: string, deadline: number): Promise<{ result: FetchResult | null; url: string; locs: string[]; documents: number; complete: boolean }> {
   const base = new URL(baseUrl);
   const declared = [...robotsText.matchAll(/^\s*sitemap:\s*(\S+)/gim)].map(match => match[1]);
   const targets = [new URL("/sitemap.xml", base).href, ...declared.flatMap(value => {
@@ -653,15 +716,16 @@ async function readSitemap(baseUrl: string, robotsText: string): Promise<{ resul
   const locs: string[] = [];
   let firstResult: FetchResult | null = null;
   let firstUrl = queue[0] ?? new URL("/sitemap.xml", base).href;
-  while (queue.length && visited.size < MAX_SITEMAP_DOCUMENTS && locs.length < MAX_SITEMAP_URLS) {
+  let failed = false;
+  while (queue.length && visited.size < MAX_SITEMAP_DOCUMENTS && locs.length < MAX_SITEMAP_URLS && remainingMs(deadline) > 0) {
     const target = queue.shift()!;
     if (visited.has(target)) continue;
     visited.add(target);
     try {
-      const result = await fetchPublic(target);
-      if (!firstResult) { firstResult = result; firstUrl = target; }
+      const result = await fetchPublic(target, deadline);
+      if (!firstResult || (!/<(?:urlset|sitemapindex)\b/i.test(firstResult.body) && /<(?:urlset|sitemapindex)\b/i.test(result.body))) { firstResult = result; firstUrl = target; }
       if (!/<(?:urlset|sitemapindex)\b/i.test(result.body)) continue;
-      const found = [...result.body.matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/gi)]
+      const found = [...result.body.matchAll(/<loc\b[^<>]*>([^<]*)<\/loc>/gi)]
         .map(match => decodeEntities(match[1] ?? "").trim()).filter(Boolean);
       for (const value of found) {
         try {
@@ -674,37 +738,39 @@ async function readSitemap(baseUrl: string, robotsText: string): Promise<{ resul
           }
         } catch { /* ignore malformed sitemap locations */ }
       }
-    } catch { /* keep crawling from HTML links when sitemap is unavailable */ }
+    } catch { failed = true; /* continue discovering from HTML links */ }
   }
-  return { result: firstResult, url: firstUrl, locs: [...new Set(locs)], documents: visited.size };
+  return { result: firstResult, url: firstUrl, locs: [...new Set(locs)], documents: visited.size, complete: !failed && queue.length === 0 && locs.length < MAX_SITEMAP_URLS };
 }
 
-function robotsDisallowsPath(robotsText: string, url: string): boolean {
+function robotsMatcher(robotsText: string): (url: string) => boolean {
+  // Preserve the existing wildcard-group policy; parse once per audit rather
+  // than repeatedly reparsing robots.txt for every discovered link.
   const rules = robotsText.split(/\r?\n/);
   let applies = false;
   const disallowed: string[] = [];
+  const allowed: string[] = [];
   for (const rawLine of rules) {
     const line = rawLine.replace(/#.*$/, "").trim();
-    if (!line) continue;
     const separator = line.indexOf(":");
     if (separator < 0) continue;
     const key = line.slice(0, separator).trim().toLowerCase();
     const value = line.slice(separator + 1).trim();
     if (key === "user-agent") applies = value === "*";
     else if (key === "disallow" && applies && value) disallowed.push(value);
-    else if (key === "allow" && applies && value) {
-      const path = new URL(url).pathname;
-      if (path.startsWith(value)) return false;
-    }
+    else if (key === "allow" && applies && value) allowed.push(value);
   }
-  const path = new URL(url).pathname;
-  return disallowed.some(rule => path.startsWith(rule));
+  return url => {
+    const path = new URL(url).pathname;
+    const longest = (items: string[]) => items.reduce((length, rule) => path.startsWith(rule) ? Math.max(length, rule.length) : length, 0);
+    return longest(disallowed) > longest(allowed);
+  };
 }
 
-async function checkLink(url: string): Promise<{ url: string; status: number | null }> {
+async function checkLink(url: string, deadline: number): Promise<{ url: string; status: number | null }> {
   try {
-    let fetched = await fetchPublic(url, "HEAD");
-    if (fetched.status === 405 || fetched.status === 501) fetched = await fetchPublic(url, "GET");
+    let fetched = await fetchPublic(url, deadline, "HEAD");
+    if (fetched.status === 405 || fetched.status === 501) fetched = await fetchPublic(url, deadline, "GET");
     return { url, status: fetched.status };
   } catch { return { url, status: null }; }
 }
@@ -742,53 +808,69 @@ function categoryScore(items: AuditCheck[]): number {
 
 export async function runWebsiteAudit(rawUrl: string): Promise<AuditReport> {
   const input = normalizeInputUrl(rawUrl);
-  try { await assertPublicHttpUrl(input); }
-  catch (error) {
-    throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "This public website cannot be audited." });
-  }
+  const started = Date.now();
+  const deadline = started + AUDIT_BUDGET_MS;
 
   let root: PageResult;
-  try { root = await analyzePage(input.href); }
+  try { root = await analyzePage(input.href, started + 9_000); }
   catch (error) {
-    throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "The website could not be audited." });
+    throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error && /private|reserved|not permitted|not HTTP|not be resolved/i.test(error.message) ? error.message : "The website could not be reached or did not respond in time. Check the URL and try again." });
   }
 
+  if (root.page.title === "Unverified response") {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "The website did not return usable public HTML. Check the URL or try again later." });
+  }
   const baseUrl = root.finalUrl;
-  const robotsPromise = readRobots(baseUrl);
-  const devicePerformancePromise = runPageSpeedDiagnostics(root.finalUrl);
+  const crawlDeadline = started + 29_000;
+  const linkDeadline = started + 37_000;
+  const robotsPromise = readRobots(baseUrl, started + 15_000);
+  const devicePerformancePromise = runPageSpeedDiagnostics(root.finalUrl, deadline);
+  const httpsProbePromise = new URL(baseUrl).protocol === "http:"
+    ? fetchPublic(baseUrl.replace(/^http:/, "https:"), started + 20_000, "HEAD").catch(() => null)
+    : Promise.resolve(null);
   const [robots] = await Promise.all([robotsPromise]);
   const robotsText = robots.result?.body ?? "";
-  const sitemap = await readSitemap(baseUrl, robotsText);
+  const isRobotsBlocked = robotsMatcher(robotsText);
+  const sitemap = await readSitemap(baseUrl, robotsText, started + 19_000);
   const discovered = new Set<string>([root.finalUrl]);
+  let discoveryCapped = false;
   const depthByUrl = new Map<string, number>();
   const queue: string[] = [];
   for (const url of uniqueInternalUrls([...root.anchors, ...sitemap.locs], baseUrl)) {
-    if (url !== root.finalUrl && !depthByUrl.has(url)) { depthByUrl.set(url, 1); queue.push(url); }
+    if (url !== root.finalUrl && !depthByUrl.has(url)) {
+      if (depthByUrl.size >= MAX_DISCOVERED_LINKS) { discoveryCapped = true; break; }
+      depthByUrl.set(url, 1); queue.push(url);
+    }
   }
   const extraPages: PageResult[] = [];
   let blockedByRobots = 0;
   let pagesSkipped = 0;
-  while (queue.length && discovered.size < MAX_CRAWL_PAGES) {
+  while (queue.length && discovered.size < MAX_CRAWL_PAGES && remainingMs(crawlDeadline) > 0) {
     const batch: string[] = [];
-    while (queue.length && batch.length < CRAWL_BATCH_SIZE && discovered.size + batch.length < MAX_CRAWL_PAGES) {
+    while (queue.length && batch.length < CRAWL_BATCH_SIZE && discovered.size < MAX_CRAWL_PAGES) {
       const url = queue.shift()!;
       if (discovered.has(url)) continue;
       discovered.add(url);
-      if (robotsDisallowsPath(robotsText, url)) { blockedByRobots += 1; continue; }
+      if (isRobotsBlocked(url)) { blockedByRobots += 1; continue; }
       batch.push(url);
     }
     if (!batch.length) continue;
-    const crawled = await Promise.allSettled(batch.map(url => analyzePage(url)));
+    const crawled = await Promise.allSettled(batch.map(url => analyzePage(url, crawlDeadline)));
     for (const [index, result] of crawled.entries()) {
-      if (result.status !== "fulfilled") { pagesSkipped += 1; continue; }
+      if (result.status !== "fulfilled" || result.value.page.title === "Unverified response") { pagesSkipped += 1; continue; }
+      if (extraPages.some(page => page.finalUrl === result.value.finalUrl) || result.value.finalUrl === root.finalUrl) continue;
       result.value.page.crawlDepth = depthByUrl.get(batch[index]) ?? 1;
       extraPages.push(result.value);
       for (const link of uniqueInternalUrls(result.value.anchors, baseUrl)) {
-        if (!discovered.has(link) && !depthByUrl.has(link)) { depthByUrl.set(link, result.value.page.crawlDepth + 1); queue.push(link); }
+        if (!discovered.has(link) && !depthByUrl.has(link)) {
+          if (depthByUrl.size >= MAX_DISCOVERED_LINKS) { discoveryCapped = true; break; }
+          depthByUrl.set(link, result.value.page.crawlDepth + 1); queue.push(link);
+        }
       }
     }
   }
   pagesSkipped += queue.length;
+  const crawlComplete = !discoveryCapped && !root.truncated && root.anchors.length < MAX_DISCOVERED_LINKS && extraPages.every(page => !page.truncated && page.anchors.length < MAX_DISCOVERED_LINKS) && queue.length === 0 && pagesSkipped === 0 && sitemap.complete && !robots.error && !robots.result?.truncated && discovered.size < MAX_CRAWL_PAGES;
   root.page.crawlDepth = 0;
   const allResults = [root, ...extraPages];
   const pageUrlSet = new Set(allResults.map(result => result.page.url));
@@ -820,7 +902,7 @@ export async function runWebsiteAudit(rawUrl: string): Promise<AuditReport> {
     const metaGroup = metaGroups.get(page.metaDescription.trim().toLowerCase()) ?? [];
     if (titleGroup.length > 1) result.checks.push(check("duplicate-title", "Duplicate title tag", "On-page SEO", "warning", "high", `This title is shared by ${titleGroup.length} crawled pages: ${titleGroup.map(item => item.page.url).join(" · ")}.`, "Write a unique title that distinguishes this page's search intent and content.", page.url, page.title));
     if (metaGroup.length > 1) result.checks.push(check("duplicate-meta-description", "Duplicate meta description", "On-page SEO", "warning", "medium", `This meta description is shared by ${metaGroup.length} crawled pages: ${metaGroup.map(item => item.page.url).join(" · ")}.`, "Write a unique description for this page instead of repeating the same search snippet.", page.url, page.metaDescription));
-    if (page.orphan) result.checks.push(check("orphan-page", "Orphan page", "Technical SEO", "warning", "high", "This page was discovered from a sitemap or crawl candidate, but no crawled HTML page links to it.", "Add a relevant internal link from an indexable page so users and search engines can discover it naturally.", page.url));
+    if (page.orphan) result.checks.push(check("orphan-page", "Potential orphan page", "Technical SEO", crawlComplete ? "warning" : "info", "high", "This page was discovered from a sitemap or crawl candidate, but no crawled HTML page links to it.", "Add a relevant internal link from an indexable page so users and search engines can discover it naturally.", page.url));
     page.checks = result.checks;
     page.issues = page.checks.filter(item => item.status === "fail" || item.status === "warning").length;
     page.score = scoreChecks(page.checks);
@@ -831,7 +913,19 @@ export async function runWebsiteAudit(rawUrl: string): Promise<AuditReport> {
   const sitemapOnlyUrls = [...sitemapSet].filter(url => !pageUrlSet.has(url));
   const crawledNotInSitemap = pages.filter(page => !sitemapSet.has(page.url)).length;
   const maxDepth = Math.max(...pages.map(page => page.crawlDepth), 0);
-  const linkResults = await Promise.all(allInternalLinks.map(url => checkLink(url)));
+  // Reuse GET statuses from analyzed pages; only probe the remaining public links.
+  const knownStatuses = new Map(pages.map(page => [page.url, page.statusCode]));
+  const linkResults: Array<{ url: string; status: number | null }> = [];
+  const pendingLinks: string[] = [];
+  for (const url of allInternalLinks) {
+    if (isRobotsBlocked(url)) continue;
+    const status = knownStatuses.get(url);
+    if (status !== undefined) linkResults.push({ url, status });
+    else if (pendingLinks.length < MAX_LINK_CHECKS) pendingLinks.push(url);
+  }
+  for (let i = 0; i < pendingLinks.length && remainingMs(linkDeadline) > 0; i += CRAWL_BATCH_SIZE) {
+    linkResults.push(...await Promise.all(pendingLinks.slice(i, i + CRAWL_BATCH_SIZE).map(url => checkLink(url, linkDeadline))));
+  }
   const broken = linkResults.filter(item => item.status === 404 || item.status === 410);
   const serverErrors = linkResults.filter(item => item.status !== null && item.status >= 500);
   const unverifiable = linkResults.filter(item => item.status === null || item.status === 403 || item.status === 429);
@@ -922,7 +1016,7 @@ return true;
     "Publish an XML sitemap containing canonical, indexable pages and reference it from robots.txt.", baseUrl,
     sitemapValid ? sitemap.url : undefined));
 
-  globalChecks.push(check("orphan-pages", "Orphan pages", "Technical SEO", orphanPages ? "warning" : "pass", orphanPages ? "high" : "low",
+  globalChecks.push(check("orphan-pages", "Orphan pages", "Technical SEO", orphanPages ? (crawlComplete ? "warning" : "info") : crawlComplete ? "pass" : "info", orphanPages ? "high" : "low",
     orphanPages ? `${orphanPages} crawled page${orphanPages === 1 ? " has" : "s have"} no inbound internal HTML links.` : "Every crawled page has at least one inbound internal HTML link or is the homepage.",
     orphanPages ? "Add contextual internal links to orphan pages from relevant indexable pages." : "Keep a clear internal linking path to every important page.", baseUrl,
     orphanPages ? pages.filter(page => page.orphan).slice(0, 8).map(page => page.url).join(" · ") : undefined));
@@ -930,31 +1024,24 @@ return true;
     `The deepest crawled page was ${maxDepth} click${maxDepth === 1 ? "" : "s"} from the starting URL.`,
     "Keep important pages within a shallow, intentional internal linking structure; add links from hub pages when depth grows.", baseUrl, `Maximum depth: ${maxDepth}`));
   const sitemapGapCount = sitemapOnlyUrls.length + crawledNotInSitemap;
-  globalChecks.push(check("sitemap-crawl-comparison", "Sitemap vs actual crawl", "Technical SEO", sitemapGapCount ? "warning" : "pass", "medium",
+  globalChecks.push(check("sitemap-crawl-comparison", "Sitemap vs actual crawl", "Technical SEO", sitemapGapCount ? (crawlComplete ? "warning" : "info") : crawlComplete ? "pass" : "info", "medium",
     sitemapGapCount
       ? `${sitemapOnlyUrls.length} sitemap URL${sitemapOnlyUrls.length === 1 ? " was" : "s were"} not crawled successfully and ${crawledNotInSitemap} crawled page${crawledNotInSitemap === 1 ? " is" : "s are"} not listed in the sitemap.`
       : "Every sitemap URL was crawled successfully and every crawled page is represented in the sitemap.",
     "Remove dead or redirected URLs from the sitemap, add important canonical pages that are missing, and investigate any crawl failures.", baseUrl,
     sitemapGapCount ? [...sitemapOnlyUrls.slice(0, 4), ...pages.filter(page => !sitemapSet.has(page.url)).slice(0, 4).map(page => page.url)].join(" · ") : undefined));
 
-  const brokenStatus: AuditStatus = broken.length > 0 ? (broken.length >= 3 ? "fail" : "warning") : serverErrors.length > 0 ? "warning" : "pass";
+  const brokenStatus: AuditStatus = broken.length > 0 ? (broken.length >= 3 ? "fail" : "warning") : serverErrors.length > 0 ? "warning" : unverifiable.length || linkResults.length < allInternalLinks.length ? "info" : "pass";
   const brokenEvidence = broken.slice(0, 4).map(item => `${item.status} ${item.url}`).join(" · ");
   globalChecks.push(check("broken-internal-links", "Broken internal links", "Technical SEO", brokenStatus, broken.length >= 3 ? "high" : "medium",
-    broken.length ? `${broken.length} of ${linkResults.length} discovered internal links returned 404 or 410.${brokenEvidence ? ` ${brokenEvidence}` : ""}` : serverErrors.length ? `${serverErrors.length} discovered internal link${serverErrors.length === 1 ? "" : "s"} returned a server error.` : `No 404/410 responses were found in ${linkResults.length} discovered internal links.${unverifiable.length ? ` ${unverifiable.length} link${unverifiable.length === 1 ? " was" : "s were"} not verifiable.` : ""}`,
+    broken.length ? `${broken.length} of ${linkResults.length} checked internal links returned 404 or 410.${brokenEvidence ? ` ${brokenEvidence}` : ""}` : serverErrors.length ? `${serverErrors.length} discovered internal link${serverErrors.length === 1 ? "" : "s"} returned a server error.` : `No 404/410 responses were found in ${linkResults.length} checked internal links. ${allInternalLinks.length - linkResults.length} discovered links were not checked.${unverifiable.length ? ` ${unverifiable.length} link${unverifiable.length === 1 ? " was" : "s were"} not verifiable.` : ""}`,
     "Update, redirect, or remove links that lead to missing pages; verify links that blocked automated checks.", baseUrl));
 
   const normalizedInputWasHttp = input.protocol === "http:";
   let httpsAvailable = new URL(root.finalUrl).protocol === "https:";
-  let httpsProbeSucceeded = false;
   if (!httpsAvailable && normalizedInputWasHttp) {
-    try {
-      const probe = new URL(root.finalUrl);
-      probe.protocol = "https:";
-      probe.port = "";
-      const probeResult = await fetchPublic(probe.href, "HEAD");
-      httpsProbeSucceeded = probeResult.status >= 200 && probeResult.status < 400;
-      httpsAvailable = httpsProbeSucceeded;
-    } catch { httpsAvailable = false; }
+    const probeResult = await httpsProbePromise;
+    httpsAvailable = Boolean(probeResult && probeResult.status >= 200 && probeResult.status < 400);
   }
   const redirectsToHttps = new URL(root.finalUrl).protocol === "https:";
   globalChecks.push(check("https-redirect", "HTTP to HTTPS redirect", "Security & domain", normalizedInputWasHttp
@@ -1004,7 +1091,7 @@ return true;
       pagesDiscovered: discovered.size + queue.length,
       pagesSkipped,
       crawlLimit: MAX_CRAWL_PAGES,
-      complete: queue.length === 0 && discovered.size < MAX_CRAWL_PAGES,
+      complete: crawlComplete,
       blockedByRobots,
       maxDepth,
       orphanPages,

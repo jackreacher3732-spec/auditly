@@ -37,7 +37,7 @@ const reportHighlights = [
 
 const faqs = [
   ["Does Auditly use sample or demo data?", "No. The homepage stays empty until you submit a public URL, and the report is built from the pages and responses Auditly actually receives."],
-  ["How much of a website does it crawl?", "It follows robots.txt sitemaps, sitemap indexes, and same-origin HTML links recursively. The report also shows coverage, skipped pages, and any safety-cap state."],
+  ["How much of a website does it crawl?", "It follows robots.txt sitemaps, sitemap indexes, and same-origin HTML links recursively. The report also shows coverage, skipped pages, and whether the time or page budget limited the scan."],
   ["Can I see which URLs have an issue?", "Yes. Every aggregated finding includes the affected URL list, and every crawled page has its own expandable checks and evidence."],
   ["What does the speed section need?", "Mobile and desktop Lighthouse tests use a server-side Google PageSpeed Insights API key. CrUX field data appears only when Google has enough real-user samples."],
 ];
@@ -153,7 +153,7 @@ export default function Home() {
             <div className="workflow-title"><span className="section-kicker">SIMPLE BY DESIGN</span><h2>From website to<br />workable checklist.</h2></div>
             <div className="workflow-steps">
               <div className="workflow-step"><span>01</span><div><h3>Enter a URL</h3><p>Start with a public page on your website.</p></div></div>
-              <div className="workflow-step"><span>02</span><div><h3>We scan the discoverable site</h3><p>Auditly follows sitemap entries and same-origin links until the crawl is complete or its safety ceiling is reached.</p></div></div>
+              <div className="workflow-step"><span>02</span><div><h3>We scan the discoverable site</h3><p>Auditly follows sitemap entries and same-origin links within the audit time and page limits; larger sites receive a partial report.</p></div></div>
               <div className="workflow-step"><span>03</span><div><h3>Choose your next fix</h3><p>Read the findings by priority and print a report you can share.</p></div></div>
             </div>
             <a className="workflow-link" href="#audit-form">Check my website <ArrowUpRight size={17} /></a>

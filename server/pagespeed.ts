@@ -1,7 +1,8 @@
+import { deadlineSignal, withSignal } from "./auditBudget";
 import type { DevicePerformance, PerformanceMetric, PerformanceQuality } from "../shared/audit";
 
 const PAGE_SPEED_ENDPOINT = "https://www.googleapis.com/pagespeedonline/v5/runPagespeed";
-const PAGE_SPEED_TIMEOUT_MS = 55_000;
+const PAGE_SPEED_TIMEOUT_MS = 32_000;
 const CACHE_TTL_MS = 10 * 60_000;
 const ERROR_CACHE_TTL_MS = 45_000;
 
@@ -156,7 +157,7 @@ function providerErrorMessage(status: number): string {
   return `Google PageSpeed could not complete this run (HTTP ${status}). Try again later.`;
 }
 
-async function fetchDevice(url: string, strategy: "mobile" | "desktop"): Promise<DevicePerformance> {
+async function fetchDevice(url: string, strategy: "mobile" | "desktop", deadline: number): Promise<DevicePerformance> {
   const apiKey = process.env.PAGESPEED_API_KEY;
   if (!apiKey) {
     return emptyResult(strategy, url, "not-configured", "Add a server-side Google PageSpeed API key to run real mobile and desktop Lighthouse tests.");
@@ -166,7 +167,11 @@ async function fetchDevice(url: string, strategy: "mobile" | "desktop"): Promise
   const cached = resultCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return cached.result;
   const existing = inFlight.get(cacheKey);
-  if (existing) return existing;
+  const signal = deadlineSignal(deadline, PAGE_SPEED_TIMEOUT_MS);
+  if (existing) {
+    try { return await withSignal(existing, signal); }
+    catch { return emptyResult(strategy, url, "unavailable", "Google PageSpeed did not finish within this audit's time budget."); }
+  }
 
   const request = (async (): Promise<DevicePerformance> => {
     const requestUrl = new URL(PAGE_SPEED_ENDPOINT);
@@ -175,12 +180,11 @@ async function fetchDevice(url: string, strategy: "mobile" | "desktop"): Promise
     requestUrl.searchParams.set("category", "PERFORMANCE");
     requestUrl.searchParams.set("key", apiKey);
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), PAGE_SPEED_TIMEOUT_MS);
     try {
       const response = await fetch(requestUrl, {
         method: "GET",
-        signal: controller.signal,
+        signal,
+        redirect: "error",
         headers: { accept: "application/json" },
       });
       const payload = await response.json() as PsiResponse;
@@ -208,12 +212,10 @@ async function fetchDevice(url: string, strategy: "mobile" | "desktop"): Promise
       };
       return result;
     } catch (error) {
-      const message = error instanceof Error && error.name === "AbortError"
+      const message = signal.aborted || (error instanceof Error && error.name === "AbortError")
         ? "Google PageSpeed took too long to finish this device run. Try again later."
         : "Google PageSpeed could not be reached. Try again later.";
       return emptyResult(strategy, url, "unavailable", message);
-    } finally {
-      clearTimeout(timeout);
     }
   })();
 
@@ -232,10 +234,10 @@ async function fetchDevice(url: string, strategy: "mobile" | "desktop"): Promise
   }
 }
 
-export async function runPageSpeedDiagnostics(url: string): Promise<{ mobile: DevicePerformance; desktop: DevicePerformance }> {
+export async function runPageSpeedDiagnostics(url: string, deadline: number): Promise<{ mobile: DevicePerformance; desktop: DevicePerformance }> {
   const [mobile, desktop] = await Promise.all([
-    fetchDevice(url, "mobile"),
-    fetchDevice(url, "desktop"),
+    fetchDevice(url, "mobile", deadline),
+    fetchDevice(url, "desktop", deadline),
   ]);
   return { mobile, desktop };
 }

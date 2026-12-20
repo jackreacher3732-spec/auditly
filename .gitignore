@@ -1,0 +1,11 @@
+node_modules/
+dist/
+build/
+.vercel/
+api/_server.mjs
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.manus-logs/
+coverage/

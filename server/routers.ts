@@ -1,9 +1,15 @@
 import { z } from "zod";
+import { TRPCError } from "@trpc/server";
 import { COOKIE_NAME } from "@shared/const";
 import { runWebsiteAudit } from "./audit";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, router } from "./_core/trpc";
+
+// This caps costly concurrent audits in each warm function instance; it
+// complements (but does not replace) distributed production rate limiting.
+let activeAudits = 0;
+const MAX_CONCURRENT_AUDITS = 2;
 
 export const appRouter = router({
   system: systemRouter,
@@ -18,7 +24,14 @@ export const appRouter = router({
   audit: router({
     run: publicProcedure
       .input(z.object({ url: z.string().trim().min(3).max(2048) }))
-      .mutation(({ input }) => runWebsiteAudit(input.url)),
+      .mutation(async ({ input }) => {
+        if (activeAudits >= MAX_CONCURRENT_AUDITS) {
+          throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Auditly is busy. Please try again shortly." });
+        }
+        activeAudits += 1;
+        try { return await runWebsiteAudit(input.url); }
+        finally { activeAudits -= 1; }
+      }),
   }),
 });
 
