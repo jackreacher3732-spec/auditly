@@ -23,7 +23,7 @@ const CRAWL_BATCH_SIZE = 6;
 const MAX_SITEMAP_DOCUMENTS = 8;
 const MAX_SITEMAP_URLS = 10_000;
 const USER_AGENT = "AuditlySiteAudit/1.0 (public SEO diagnostics)";
-const AUDIT_REPORT_VERSION = 5;
+const AUDIT_REPORT_VERSION = 6;
 const categories: AuditCategory[] = [
   "On-page SEO",
   "Technical SEO",
@@ -42,8 +42,11 @@ type FetchResult = {
   truncated: boolean;
 };
 
+type PageLinkProfile = { internal: number; externalFollow: number; externalNofollow: number };
+
 type PageResult = {
   page: AuditPage;
+  linkProfile: PageLinkProfile;
   checks: AuditCheck[];
   anchors: string[];
   finalUrl: string;
@@ -411,6 +414,24 @@ function getAnchors(html: string, baseUrl: string): string[] {
   return [...new Set(found)].slice(0, MAX_DISCOVERED_LINKS);
 }
 
+
+function getLinkProfile(html: string, baseUrl: string): PageLinkProfile {
+  const profile: PageLinkProfile = { internal: 0, externalFollow: 0, externalNofollow: 0 };
+  const base = new URL(baseUrl);
+  for (const tag of html.match(/<a\\b[^<>]*>/gi) ?? []) {
+    const href = attribute(tag, "href");
+    if (!href || /^(?:#|mailto:|tel:|javascript:|data:)/i.test(href)) continue;
+    try {
+      const target = new URL(href, base);
+      if ((target.protocol !== "http:" && target.protocol !== "https:") || target.username || target.password || target.href.length > 2048) continue;
+      if (target.origin === base.origin) profile.internal += 1;
+      else if ((attribute(tag, "rel") ?? "").toLowerCase().split(/\\s+/).includes("nofollow")) profile.externalNofollow += 1;
+      else profile.externalFollow += 1;
+    } catch { /* ignore malformed links */ }
+  }
+  return profile;
+}
+
 function check(
   id: string,
   title: string,
@@ -470,7 +491,7 @@ async function analyzePage(url: string, deadline: number): Promise<PageResult> {
       inboundInternalLinks: 0,
       orphan: false,
     };
-    return { page: unavailablePage, checks: [unavailableCheck], anchors: [], finalUrl: final, truncated: fetched.truncated };
+    return { page: unavailablePage, checks: [unavailableCheck], anchors: [], linkProfile: { internal: 0, externalFollow: 0, externalNofollow: 0 }, finalUrl: final, truncated: fetched.truncated };
   }
   const title = (tagTexts(html, "title")[0] ?? "").slice(0, 300);
   const description = (getMetaContent(html, "description") ?? "").slice(0, 500);
@@ -697,6 +718,7 @@ async function analyzePage(url: string, deadline: number): Promise<PageResult> {
     "Consider an HSTS policy after confirming every required hostname supports HTTPS.", final));
 
   const anchors = getAnchors(html, final);
+  const linkProfile = getLinkProfile(html, final);
   const page: AuditPage = {
     url: final,
     title: title || "Untitled page",
@@ -711,7 +733,7 @@ async function analyzePage(url: string, deadline: number): Promise<PageResult> {
     inboundInternalLinks: 0,
     orphan: false,
   };
-  return { page, checks: pageChecks, anchors, finalUrl: final, truncated: fetched.truncated };
+  return { page, checks: pageChecks, anchors, linkProfile, finalUrl: final, truncated: fetched.truncated };
 }
 
 function uniqueInternalUrls(values: string[], base: string): string[] {
@@ -966,6 +988,7 @@ async function assembleAuditReport(state: AuditCrawlState, linkDeadline: number,
   const crawlComplete = !state.discoveryCapped && !root.truncated && root.anchors.length < MAX_DISCOVERED_LINKS && extraPages.every(page => !page.truncated && page.anchors.length < MAX_DISCOVERED_LINKS) && queue.length === 0 && pagesSkipped === 0 && sitemap.complete && !robots.error && !robots.result?.truncated && discovered.length < state.crawlLimit;
   root.page.crawlDepth = 0;
   const allResults = [root, ...extraPages];
+  const linkProfile = allResults.reduce<PageLinkProfile>((total, result) => ({ internal: total.internal + (result.linkProfile?.internal ?? 0), externalFollow: total.externalFollow + (result.linkProfile?.externalFollow ?? 0), externalNofollow: total.externalNofollow + (result.linkProfile?.externalNofollow ?? 0) }), { internal: 0, externalFollow: 0, externalNofollow: 0 });
   const pageUrlSet = new Set(allResults.map(result => result.page.url));
   const inboundCounts = new Map<string, number>(allResults.map(result => [result.page.url, 0]));
   for (const result of allResults) {
@@ -1238,6 +1261,7 @@ return true;
       duplicateMetaGroups: duplicateMetaGroups.length,
       sitemapOnlyUrls: sitemapOnlyUrls.length,
       crawledNotInSitemap,
+      linkProfile,
     },
     metrics: {
       responseMs: root.page.loadMs,
