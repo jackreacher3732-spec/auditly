@@ -1035,12 +1035,24 @@ async function assembleAuditReport(state: AuditCrawlState, linkDeadline: number,
     coreWebVitalsNote,
     "Use the mobile/desktop field-data panel to review the 75th-percentile LCP, INP, and CLS experience; URL-level or origin-level coverage is labelled separately.", baseUrl,
     fieldEvidence || undefined));
-  const robotsStatus = robots.result && robots.result.status >= 200 && robots.result.status < 400 ? "pass" : "warning";
-  const disallowsAll = /^\s*user-agent:\s*\*\s*(?:\r?\n)(?:(?!\s*user-agent:)[^\n]*\n)*\s*disallow:\s*\/\s*(?:#.*)?$/im.test(robotsText);
-  globalChecks.push(check("robots-txt", "robots.txt availability", "Technical SEO", robotsStatus, "medium",
-    robotsStatus === "pass" ? `robots.txt returned HTTP ${robots.result?.status}${disallowsAll ? " and appears to block all crawlers" : ""}.` : "robots.txt was missing or could not be read at the site's root.",
-    disallowsAll ? "Review the rule that blocks all crawlers and allow access to public pages intended for search." : "Publish a valid robots.txt file to make crawl guidance explicit.", baseUrl));
-  if (disallowsAll) globalChecks[globalChecks.length - 1] = { ...globalChecks[globalChecks.length - 1], status: "fail", severity: "high" };
+  const robotsNotFound = robots.result?.status === 404 || robots.result?.status === 410;
+  const robotsStatus: AuditStatus = robots.result && robots.result.status >= 200 && robots.result.status < 400
+    ? "pass"
+    : robotsNotFound ? "info" : "warning";
+  const disallowsAll = /^\\s*user-agent:\\s*\\*\\s*(?:\\r?\\n)(?:(?!\\s*user-agent:)[^\\n]*\\n)*\\s*disallow:\\s*\\/(?:#.*)?$/im.test(robotsText);
+  globalChecks.push(check("robots-txt", "robots.txt availability", "Technical SEO", disallowsAll ? "fail" : robotsStatus, disallowsAll ? "high" : "medium",
+    disallowsAll
+      ? "robots.txt appears to disallow all crawlers."
+      : robotsStatus === "pass"
+        ? `robots.txt returned HTTP ${robots.result?.status}.`
+        : robotsNotFound
+          ? `robots.txt returned HTTP ${robots.result?.status}; no file is published, so this file is not restricting crawlers.`
+          : "robots.txt could not be fetched successfully from the site's root.",
+    disallowsAll
+      ? "Review the rule that blocks all crawlers and allow access to public pages intended for search."
+      : robotsNotFound
+        ? "A robots.txt file is optional; publish one only if you need explicit crawl rules."
+        : "Make robots.txt publicly reachable and return a successful response.", baseUrl));
     if (robotsStatus === "pass" && robotsText.trim()) {
     const robotsIssues = robotsText
       .split(/\r?\n/)
@@ -1078,6 +1090,35 @@ return true;
     sitemapValid ? `An XML sitemap was found with ${sitemap.locs.length} listed URL${sitemap.locs.length === 1 ? "" : "s"}.` : "No readable XML sitemap was found at the declared or standard sitemap URL.",
     "Publish an XML sitemap containing canonical, indexable pages and reference it from robots.txt.", baseUrl,
     sitemapValid ? sitemap.url : undefined));
+
+  const sitemapHttpIssues = pages.filter(page => sitemapSet.has(page.url) && page.statusCode >= 400);
+  globalChecks.push(check("sitemap-url-http-status", "Sitemap URLs with HTTP errors", sitemapHttpIssues.length
+    ? sitemapHttpIssues.some(page => page.statusCode === 404 || page.statusCode === 410) ? "fail" : "warning"
+    : "pass", sitemapHttpIssues.length ? "high" : "low",
+    sitemapHttpIssues.length
+      ? `${sitemapHttpIssues.length} crawled URL${sitemapHttpIssues.length === 1 ? " listed" : "s listed"} in the sitemap returned an HTTP error.`
+      : sitemap.locs.length ? "No HTTP error was found on sitemap URLs that this scan successfully checked." : "No sitemap URLs were available to check.",
+    "Fix server errors on important sitemap pages, and remove permanently missing URLs from the sitemap.",
+    sitemapHttpIssues[0]?.url ?? baseUrl,
+    sitemapHttpIssues.slice(0, 5).map(page => `HTTP ${page.statusCode} ${page.url}`).join(" · ") || undefined));
+
+  const sitemapNoindexPages = pages.filter(page => sitemapSet.has(page.url) && page.checks.some(item => item.id === "indexability" && item.status === "fail"));
+  globalChecks.push(check("sitemap-noindex", "Noindex pages listed in sitemap", sitemapNoindexPages.length ? "warning" : "pass", sitemapNoindexPages.length ? "high" : "low",
+    sitemapNoindexPages.length
+      ? `${sitemapNoindexPages.length} crawled sitemap URL${sitemapNoindexPages.length === 1 ? " has" : "s have"} a noindex directive.`
+      : sitemap.locs.length ? "No noindex directive was found on sitemap pages this scan successfully checked." : "No sitemap URLs were available to check.",
+    "Remove noindex URLs from the sitemap, or remove the noindex directive if the page should appear in search results.",
+    sitemapNoindexPages[0]?.url ?? baseUrl,
+    sitemapNoindexPages.slice(0, 5).map(page => page.url).join(" · ") || undefined));
+
+  const sitemapBlockedByRobots = sitemapOnlyUrls.filter(isRobotsBlocked);
+  globalChecks.push(check("robots-blocked-sitemap-urls", "Sitemap URLs blocked by robots.txt", sitemapBlockedByRobots.length ? "warning" : crawlComplete ? "pass" : "info", sitemapBlockedByRobots.length ? "high" : "low",
+    sitemapBlockedByRobots.length
+      ? `${sitemapBlockedByRobots.length} sitemap URL${sitemapBlockedByRobots.length === 1 ? " is" : "s are"} blocked by robots.txt rules.`
+      : crawlComplete ? "No sitemap URL was blocked by robots.txt." : "No blocked sitemap URL was identified, but this crawl was partial so some sitemap paths may not have been checked.",
+    "If these pages should be indexed, adjust robots.txt to allow crawling; if the block is intentional, remove those URLs from the sitemap.",
+    sitemapBlockedByRobots[0] ?? baseUrl,
+    sitemapBlockedByRobots.slice(0, 5).join(" · ") || undefined));
 
   globalChecks.push(check("orphan-pages", "Orphan pages", "Technical SEO", orphanPages ? (crawlComplete ? "warning" : "info") : crawlComplete ? "pass" : "info", orphanPages ? "high" : "low",
     orphanPages ? `${orphanPages} crawled page${orphanPages === 1 ? " has" : "s have"} no inbound internal HTML links.` : "Every crawled page has at least one inbound internal HTML link or is the homepage.",
