@@ -885,3 +885,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .device-speed-card, .pdf-check-row, .pdf-priority-item { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .report-page .signature-illustration { display: none; }
 }
+
+.crawl-insights small { display:block; margin-top:4px; color:#8a958e; font-size:8px; line-height:1.4; }
+@media print { .crawl-insights small { font-size:7px; } }
