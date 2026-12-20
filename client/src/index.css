@@ -902,3 +902,42 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .pdf-page-metrics { display: flex; flex-wrap: wrap; gap: 3px 12px; padding-top: 5px; border-top: 1px solid #eef0ed; color: #45534c; font-size: 8px; }
   .pdf-page-metrics strong { color: #7c8780; font-weight: 650; }
 }
+
+
+/* Refined PDF typography and complete affected-page detail */
+@media print {
+  @page { size: A4 portrait; margin: 11mm; }
+  .pdf-cover { margin-bottom: 14px; padding-bottom: 14px; }
+  .pdf-cover-brand { padding-bottom: 14px; }
+  .pdf-cover > h1 { font-size: 33px; line-height: 1.12; }
+  .pdf-cover-url { font-size: 13px; }
+  .pdf-cover-date { margin-bottom: 17px; font-size: 10px; }
+  .pdf-cover-stats { gap: 10px; }
+  .pdf-cover-stats > div { padding: 12px; border-radius: 10px; }
+  .pdf-cover-stats strong { font-size: 21px; }
+  .pdf-cover-stats span { font-size: 9.5px; line-height: 1.35; }
+  .pdf-cover-priorities { margin-top: 18px; }
+  .pdf-cover-priorities h2 { margin-bottom: 10px; font-size: 15px; }
+  .pdf-priority-item { grid-template-columns: 28px minmax(0,1fr); gap: 9px; padding: 9px 0; }
+  .pdf-priority-item strong { font-size: 10.5px; }
+  .pdf-priority-item p { font-size: 9.5px; line-height: 1.55; }
+  .pdf-priority-item small { font-size: 8.5px; }
+  .pdf-full-findings { margin-top: 18px; }
+  .pdf-check-list { gap: 9px; }
+  .pdf-check-row { padding: 11px 13px; border-radius: 9px; }
+  .pdf-check-top h3 { font-size: 12px; }
+  .pdf-check-row > p { font-size: 9.5px; line-height: 1.55; }
+  .pdf-check-row .pdf-check-urls { margin-top: 7px; font-size: 8.5px; }
+  .pdf-check-urls ul { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px 12px; margin: 5px 0 0; padding: 0; list-style: none; }
+  .pdf-check-urls li { min-width: 0; overflow-wrap: anywhere; }
+  .pdf-check-urls a { color: #65736c; font-size: 8px; line-height: 1.4; overflow-wrap: anywhere; text-decoration: none; }
+  .category-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+  .category-card { padding: 14px; }
+  .category-card h3 { font-size: 11px; }
+  .category-score-row > strong { font-size: 26px; }
+  .pdf-page-list { gap: 8px; }
+  .pdf-page-card { padding: 10px 12px; border-radius: 8px; }
+  .pdf-page-card h3 { font-size: 10.5px; }
+  .pdf-page-card > a,.pdf-page-card > p { font-size: 8.5px; line-height: 1.5; }
+  .pdf-page-metrics { gap: 4px 14px; font-size: 8.5px; }
+}
