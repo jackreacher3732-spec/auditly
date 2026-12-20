@@ -265,7 +265,17 @@ export default function AuditReport() {
             <div><strong>{issueCount}</strong><span>Actionable findings</span></div>
             <div><strong>{report.crawl.brokenLinks}</strong><span>Broken links</span></div>
           </div>
-          <div className="pdf-cover-priorities">
+          <div className="pdf-category-health">
+            <h2>Category health</h2>
+            <div className="pdf-category-grid">
+              {report.categories.map(category => <div className="pdf-category-item" key={category.category}>
+                <div><strong>{category.category}</strong><b>{category.score}<small>/100</small></b></div>
+                <div className="pdf-category-track"><span style={{ width: `${category.score}%`, backgroundColor: scoreColor(category.score) }} /></div>
+                <small>{category.issues} issue{category.issues === 1 ? "" : "s"} · {category.checks} checks</small>
+              </div>)}
+            </div>
+          </div>
+                    <div className="pdf-cover-priorities">
             <h2>Recommended first steps</h2>
             {report.checks.filter(item => item.status === "fail" || item.status === "warning").sort((a, b) => {
               const order = { critical: 0, high: 1, medium: 2, low: 3 };
