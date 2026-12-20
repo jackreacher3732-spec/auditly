@@ -3,6 +3,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   BarChart3,
+  Bot,
   Check,
   CircleGauge,
   ClipboardCheck,
@@ -116,8 +117,13 @@ export default function Home() {
                   </button>
                 </div>
                 {audit.isPending && <div className="quick-progress" role="status" aria-live="polite">
-                  <div className="quick-progress-heading"><span>Scanning pages and preparing your report</span><strong>{quickProgress}%</strong></div>
-                  <progress value={quickProgress} max={100} aria-label={`Estimated scan progress: ${quickProgress}%`} />
+                  <div className="flex items-center gap-3 rounded-xl border border-orange-100 bg-gradient-to-r from-orange-50 via-white to-emerald-50 px-3 py-2.5">
+                    <span className="grid h-11 w-11 shrink-0 animate-bounce place-items-center rounded-2xl bg-white text-orange-600 shadow-sm ring-1 ring-orange-100" aria-hidden="true"><Bot size={25} strokeWidth={1.8} /></span>
+                    <div className="min-w-0 flex-1">
+                      <div className="quick-progress-heading"><span>Scanning pages and preparing your report</span><strong>{quickProgress}%</strong></div>
+                      <progress value={quickProgress} max={100} aria-label={`Estimated scan progress: ${quickProgress}%`} />
+                    </div>
+                  </div>
                   <p>Progress is an estimate; slower websites can take longer to respond.</p>
                 </div>}
                 <div className="audit-mode">
