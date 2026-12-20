@@ -1096,7 +1096,7 @@ return true;
   const sitemapHttpStatus: AuditStatus = sitemapHttpIssues.length
     ? sitemapHttpIssues.some(page => page.statusCode === 404 || page.statusCode === 410) ? "fail" : "warning"
     : sitemapCrawledPages.length ? "pass" : "info";
-  globalChecks.push(check("sitemap-url-http-status", "Sitemap URLs with HTTP errors", sitemapHttpStatus, sitemapHttpIssues.length ? "high" : "low",
+  globalChecks.push(check("sitemap-url-http-status", "Sitemap URLs with HTTP errors", "Technical SEO", sitemapHttpStatus, sitemapHttpIssues.length ? "high" : "low",
     sitemapHttpIssues.length
       ? `${sitemapHttpIssues.length} crawled URL${sitemapHttpIssues.length === 1 ? " listed" : "s listed"} in the sitemap returned an HTTP error.`
       : sitemapCrawledPages.length ? "No HTTP error was found on the sitemap URLs this scan successfully checked." : "No sitemap URL was successfully crawled for an HTTP status check.",
@@ -1105,7 +1105,7 @@ return true;
     sitemapHttpIssues.slice(0, 5).map(page => `HTTP ${page.statusCode} ${page.url}`).join(" · ") || undefined));
 
   const sitemapNoindexPages = sitemapCrawledPages.filter(page => page.checks.some(item => item.id === "indexability" && item.status === "fail"));
-  globalChecks.push(check("sitemap-noindex", "Noindex pages listed in sitemap", sitemapNoindexPages.length ? "warning" : sitemapCrawledPages.length ? "pass" : "info", sitemapNoindexPages.length ? "high" : "low",
+  globalChecks.push(check("sitemap-noindex", "Noindex pages listed in sitemap", "Technical SEO", sitemapNoindexPages.length ? "warning" : sitemapCrawledPages.length ? "pass" : "info", sitemapNoindexPages.length ? "high" : "low",
     sitemapNoindexPages.length
       ? `${sitemapNoindexPages.length} crawled sitemap URL${sitemapNoindexPages.length === 1 ? " has" : "s have"} a noindex directive.`
       : sitemapCrawledPages.length ? "No noindex directive was found on sitemap URLs this scan successfully checked." : "No sitemap URL was successfully crawled for an indexability check.",
@@ -1115,7 +1115,7 @@ return true;
 
   const sitemapBlockedByRobots = sitemapOnlyUrls.filter(isRobotsBlocked);
   const robotsSitemapStatus: AuditStatus = sitemapBlockedByRobots.length ? "warning" : sitemapSet.size && crawlComplete ? "pass" : "info";
-  globalChecks.push(check("robots-blocked-sitemap-urls", "Sitemap URLs blocked by robots.txt", robotsSitemapStatus, sitemapBlockedByRobots.length ? "high" : "low",
+  globalChecks.push(check("robots-blocked-sitemap-urls", "Sitemap URLs blocked by robots.txt", "Technical SEO", robotsSitemapStatus, sitemapBlockedByRobots.length ? "high" : "low",
     sitemapBlockedByRobots.length
       ? `${sitemapBlockedByRobots.length} sitemap URL${sitemapBlockedByRobots.length === 1 ? " is" : "s are"} blocked by robots.txt rules.`
       : !sitemapSet.size ? "No sitemap URLs were available to compare with robots.txt rules."
