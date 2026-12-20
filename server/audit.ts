@@ -418,14 +418,14 @@ function getAnchors(html: string, baseUrl: string): string[] {
 function getLinkProfile(html: string, baseUrl: string): PageLinkProfile {
   const profile: PageLinkProfile = { internal: 0, externalFollow: 0, externalNofollow: 0 };
   const base = new URL(baseUrl);
-  for (const tag of html.match(/<a\\b[^<>]*>/gi) ?? []) {
+  for (const tag of html.match(/<a\b[^<>]*>/gi) ?? []) {
     const href = attribute(tag, "href");
     if (!href || /^(?:#|mailto:|tel:|javascript:|data:)/i.test(href)) continue;
     try {
       const target = new URL(href, base);
       if ((target.protocol !== "http:" && target.protocol !== "https:") || target.username || target.password || target.href.length > 2048) continue;
       if (target.origin === base.origin) profile.internal += 1;
-      else if ((attribute(tag, "rel") ?? "").toLowerCase().split(/\\s+/).includes("nofollow")) profile.externalNofollow += 1;
+      else if ((attribute(tag, "rel") ?? "").toLowerCase().split(/\s+/).includes("nofollow")) profile.externalNofollow += 1;
       else profile.externalFollow += 1;
     } catch { /* ignore malformed links */ }
   }
