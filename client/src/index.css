@@ -921,3 +921,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .pdf-roadmap-phase li small { display: block; margin-top: 2px; color: #87918b; font-size: 7px; }
   .pdf-roadmap-more { margin-top: 6px; color: #d9572b; }
 }
+
+
+/* Compact category scorecards for the PDF executive summary. */
+@media print {
+  .pdf-category-health { margin-top: 12px; }
+  .pdf-category-health > h2 { margin: 0 0 7px; color: #26332f; font-size: 12px; }
+  .pdf-category-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 6px; }
+  .pdf-category-item { padding: 7px 8px; border: 1px solid #e6ebe6; border-radius: 7px; background: #fff; break-inside: avoid; }
+  .pdf-category-item > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .pdf-category-item > div:first-child > strong { color: #36443d; font-size: 8px; }
+  .pdf-category-item b { color: #26332f; font-size: 11px; white-space: nowrap; }
+  .pdf-category-item b small { margin-left: 1px; color: #87928c; font-size: 7px; }
+  .pdf-category-track { height: 4px; margin: 5px 0 3px; overflow: hidden; border-radius: 5px; background: #edf0ed; }
+  .pdf-category-track span { display: block; height: 100%; border-radius: inherit; }
+  .pdf-category-item > small { color: #7a8680; font-size: 7px; }
+}
