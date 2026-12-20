@@ -31,14 +31,14 @@ import {
 import { Link } from "wouter";
 import Brand from "@/components/Brand";
 import { trpc } from "@/lib/trpc";
+import { currentReport, saveQuickReport } from "@/lib/auditHistory";
 import type { AuditCategory, AuditCheck, AuditReport as ReportData, AuditStatus, DevicePerformance } from "@shared/audit";
-const CURRENT_AUDIT_REPORT_VERSION = 4;
+const CURRENT_AUDIT_REPORT_VERSION = 5;
 
 function readSavedReport(): ReportData | null {
   try {
-    const value = sessionStorage.getItem("auditly:last-report");
-    if (!value) return null;
-    const report = JSON.parse(value) as ReportData;
+    const report = currentReport();
+    if (!report) return null;
     if (!report?.metrics || report.version !== CURRENT_AUDIT_REPORT_VERSION) {
       sessionStorage.removeItem("auditly:last-report");
       return null;
@@ -224,7 +224,7 @@ export default function AuditReport() {
     audit.mutate({ url: report.inputUrl }, {
       onSuccess: updated => {
         setReport(updated);
-        try { sessionStorage.setItem("auditly:last-report", JSON.stringify(updated)); } catch { /* keep the in-memory report */ }
+        void saveQuickReport(updated);
       },
     });
   };
@@ -238,12 +238,12 @@ export default function AuditReport() {
 
   return (
     <div className="report-page">
-      <header className="report-header print-hide"><div className="report-header-inner"><Brand /><div className="report-header-actions"><Link href="/" className="report-back"><ArrowLeft size={15} /> New checkup</Link><button className="outline-button" onClick={() => window.print()}><Printer size={15} /> Print / Save PDF</button></div></div></header>
+      <header className="report-header print-hide"><div className="report-header-inner"><Brand /><div className="report-header-actions"><Link href="/history" className="report-back">History</Link><Link href="/" className="report-back"><ArrowLeft size={15} /> New checkup</Link><button className="outline-button" onClick={() => window.print()}><Printer size={15} /> Print / Save PDF</button></div></div></header>
       <main className="report-container">
         <div className="report-breadcrumb print-hide"><Link href="/">SEO Checkup</Link><span>/</span><span>Audit report</span></div>
         <div className="report-title-row">
           <div><span className="section-kicker">WEBSITE HEALTH REPORT</span><h1>SEO audit <span>overview</span></h1><p className="report-domain"><Globe2 size={15} /><a href={report.finalUrl} target="_blank" rel="noreferrer">{new URL(report.finalUrl).host}</a><span>·</span><span>Scanned {scannedDate}</span></p></div>
-          <div className="report-title-actions print-hide"><button className="outline-button" onClick={runAgain} disabled={audit.isPending}>{audit.isPending ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />} Run again</button><button className="primary-button" onClick={() => window.print()}><FileDown size={15} /> Export report</button></div>
+          <div className="report-title-actions print-hide"><button className="outline-button" onClick={runAgain} disabled={audit.isPending}>{audit.isPending ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />} {report.crawl.crawlLimit > 25 ? "Quick recheck" : "Run again"}</button><button className="primary-button" onClick={() => window.print()}><FileDown size={15} /> Export report</button></div>
         </div>
         {audit.error && <div className="report-error" role="alert">{audit.error.message}</div>}
 
@@ -298,7 +298,7 @@ export default function AuditReport() {
           <div className="section-row-heading"><div><span className="section-kicker">CRAWL SUMMARY</span><h2>Pages in this checkup</h2></div><span className="crawl-count"><FileSearch size={14} /> {report.crawl.internalLinksFound} internal links found</span></div>
           <div className="crawl-insights"><div><strong>{report.crawl.maxDepth}</strong><span>max crawl depth</span></div><div><strong>{report.crawl.orphanPages}</strong><span>orphan pages</span></div><div><strong>{report.crawl.duplicateTitleGroups}</strong><span>duplicate title groups</span></div><div><strong>{report.crawl.duplicateMetaGroups}</strong><span>duplicate meta groups</span></div><div><strong>{report.crawl.sitemapOnlyUrls}</strong><span>sitemap URLs not crawled</span></div><div><strong>{report.crawl.crawledNotInSitemap}</strong><span>crawled pages not in sitemap</span></div></div>
           <div className="pages-table-wrap"><table className="pages-table"><thead><tr><th>Page</th><th>HTTP</th><th>Score</th><th>Findings</th><th>Depth</th><th>Inbound</th><th>Response</th><th>Details</th></tr></thead><tbody>{report.pages.map(page => <tr key={page.url}><td><a href={page.url} target="_blank" rel="noreferrer" className="page-title-link"><span>{page.title}</span><small>{page.url}</small></a></td><td><span className={`http-pill ${page.statusCode < 400 ? "http-ok" : "http-bad"}`}>{page.statusCode}</span></td><td><strong style={{ color: scoreColor(page.score) }}>{page.score}</strong></td><td>{page.issues} issue{page.issues === 1 ? "" : "s"}{page.orphan ? <span className="orphan-pill">orphan</span> : null}</td><td>{page.crawlDepth}</td><td>{page.inboundInternalLinks}</td><td>{page.loadMs.toLocaleString()} ms</td><td><button className="page-details-button" onClick={() => setSelectedPageUrl(page.url)} aria-label={`View checks for ${page.title}`}>View checks</button></td></tr>)}</tbody></table></div>
-          <div className={`crawl-coverage ${report.crawl.complete ? "coverage-complete" : "coverage-capped"}`}><Info size={14} /><span>{report.crawl.complete ? `Complete discoverable crawl finished: ${report.summary.pagesScanned} pages were scanned.` : `The crawl reached its safety ceiling after ${report.summary.pagesScanned} pages; ${report.crawl.pagesSkipped} discovered URL${report.crawl.pagesSkipped === 1 ? " was" : "s were"} not scanned.`} {report.crawl.blockedByRobots ? `${report.crawl.blockedByRobots} URL${report.crawl.blockedByRobots === 1 ? " was" : "s were"} blocked by robots.txt.` : ""} {report.metrics.coreWebVitals.note}</span></div>
+          <div className={`crawl-coverage ${report.crawl.complete ? "coverage-complete" : "coverage-capped"}`}><Info size={14} /><span>{report.crawl.complete ? `Complete discoverable crawl finished: ${report.summary.pagesScanned} pages were scanned.` : `This report covers a partial crawl of ${report.summary.pagesScanned} pages (time, fetch or crawl limits); ${report.crawl.pagesSkipped} discovered URL${report.crawl.pagesSkipped === 1 ? " was" : "s were"} not scanned.`} {report.crawl.blockedByRobots ? `${report.crawl.blockedByRobots} URL${report.crawl.blockedByRobots === 1 ? " was" : "s were"} blocked by robots.txt.` : ""} {report.metrics.coreWebVitals.note}</span></div>
           <div className="export-note print-hide"><span><CheckCircle2 size={16} /> Want a shareable copy?</span><button onClick={() => window.print()}>Print or save as PDF <ArrowUpRight size={14} /></button></div>
         </section>
 

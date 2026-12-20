@@ -6,12 +6,15 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import AuditReport from "./pages/AuditReport";
 import Home from "./pages/Home";
+import { AuditHistory, JobProgress } from "./pages/AuditWorkspace";
 
 function Router() {
   return (
     <Switch>
       <Route path="/" component={Home} />
       <Route path="/report" component={AuditReport} />
+      <Route path="/history" component={AuditHistory} />
+      <Route path="/jobs/:id" component={JobProgress} />
       <Route path="/404" component={NotFound} />
       <Route component={NotFound} />
     </Switch>

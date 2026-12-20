@@ -5,11 +5,34 @@ import { ENV } from './_core/env';
 
 let _db: ReturnType<typeof drizzle> | null = null;
 
+/** TiDB's Vercel integration exposes individual TIDB_* secrets by default. */
+export function hasDatabaseConfig() {
+  if (process.env.DATABASE_URL) return true;
+  return Boolean(process.env.TIDB_HOST && process.env.TIDB_USER && process.env.TIDB_PASSWORD && process.env.TIDB_DATABASE);
+}
+
+function databaseConnection() {
+  if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
+  const { TIDB_HOST, TIDB_PORT, TIDB_USER, TIDB_PASSWORD, TIDB_DATABASE } = process.env;
+  if (!TIDB_HOST || !TIDB_USER || !TIDB_PASSWORD || !TIDB_DATABASE) return null;
+  const port = Number(TIDB_PORT || 4000);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return {
+    host: TIDB_HOST,
+    port,
+    user: TIDB_USER,
+    password: TIDB_PASSWORD,
+    database: TIDB_DATABASE,
+    ssl: {},
+  };
+}
+
 // Lazily create the drizzle instance so local tooling can run without a DB.
 export async function getDb() {
-  if (!_db && process.env.DATABASE_URL) {
+  const connection = databaseConnection();
+  if (!_db && connection) {
     try {
-      _db = drizzle(process.env.DATABASE_URL);
+      _db = drizzle({ connection });
     } catch (error) {
       console.warn("[Database] Failed to connect:", error);
       _db = null;

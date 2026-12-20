@@ -17,10 +17,10 @@ import {
   ShieldCheck,
   Smartphone,
 } from "lucide-react";
-import { useLocation } from "wouter";
+import { Link, useLocation } from "wouter";
 import Brand from "@/components/Brand";
 import { trpc } from "@/lib/trpc";
-import type { AuditReport } from "@shared/audit";
+import { saveQuickReport, workspaceToken } from "@/lib/auditHistory";
 
 const scanAreas = [
   { icon: FileSearch, title: "On-page signals", copy: "Titles, descriptions, headings, content, and image alt text." },
@@ -37,7 +37,7 @@ const reportHighlights = [
 
 const faqs = [
   ["Does Auditly use sample or demo data?", "No. The homepage stays empty until you submit a public URL, and the report is built from the pages and responses Auditly actually receives."],
-  ["How much of a website does it crawl?", "It follows robots.txt sitemaps, sitemap indexes, and same-origin HTML links recursively. The report also shows coverage, skipped pages, and any safety-cap state."],
+  ["How much of a website does it crawl?", "It follows robots.txt sitemaps, sitemap indexes, and same-origin HTML links recursively. The report also shows coverage, skipped pages, and whether the time or page budget limited the scan."],
   ["Can I see which URLs have an issue?", "Yes. Every aggregated finding includes the affected URL list, and every crawled page has its own expandable checks and evidence."],
   ["What does the speed section need?", "Mobile and desktop Lighthouse tests use a server-side Google PageSpeed Insights API key. CrUX field data appears only when Google has enough real-user samples."],
 ];
@@ -46,14 +46,23 @@ export default function Home() {
   const [url, setUrl] = useState("");
   const [location, navigate] = useLocation();
   const audit = trpc.audit.run.useMutation();
+  const deep = trpc.audit.start.useMutation();
+  const capabilities = trpc.audit.capabilities.useQuery();
+  const [mode, setMode] = useState<"quick" | "deep">("quick");
+  const [storageError, setStorageError] = useState("");
+  const pending = audit.isPending || deep.isPending;
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setStorageError("");
+    if (mode === "deep") {
+      try {
+        deep.mutate({ url: url.trim(), token: workspaceToken() }, { onSuccess: job => navigate("/jobs/" + job.id) });
+      } catch (error) { setStorageError(error instanceof Error ? error.message : "Workspace unavailable."); }
+      return;
+    }
     audit.mutate({ url: url.trim() }, {
-      onSuccess: (report: AuditReport) => {
-        try { sessionStorage.setItem("auditly:last-report", JSON.stringify(report)); } catch { /* report still renders for this visit */ }
-        navigate("/report");
-      },
+      onSuccess: report => { void saveQuickReport(report); navigate("/report"); },
     });
   };
 
@@ -65,6 +74,7 @@ export default function Home() {
           <nav className="main-nav" aria-label="Main navigation">
             <a href="#what-we-check">What we check</a>
             <a href="#how-it-works">How it works</a>
+            <Link href="/history">Audit history</Link>
           </nav>
           <a className="header-cta" href="#audit-form">Run a free audit <ArrowUpRight size={15} /></a>
         </div>
@@ -90,12 +100,18 @@ export default function Home() {
                     required
                     value={url}
                   />
-                  <button type="submit" disabled={audit.isPending}>
-                    {audit.isPending ? <><LoaderCircle size={17} className="spin" /> Scanning…</> : <>Run free audit <ArrowRight size={17} /></>}
+                  <button type="submit" disabled={pending}>
+                    {pending ? <><LoaderCircle size={17} className="spin" /> {mode === "deep" ? "Starting…" : "Scanning…"}</> : <>{mode === "deep" ? "Start deep audit" : "Run free audit"} <ArrowRight size={17} /></>}
                   </button>
                 </div>
+                <div className="audit-mode">
+                  <label><input type="radio" name="mode" checked={mode === "quick"} onChange={() => setMode("quick")} disabled={pending} /> Quick · 25 pages</label>
+                  <label><input type="radio" name="mode" checked={mode === "deep"} onChange={() => setMode("deep")} disabled={pending || !capabilities.data?.deepAudit} /> Deep · {capabilities.data?.deepLimit ?? 100} pages</label>
+                  <Link href="/history">History</Link>
+                </div>
+                {capabilities.data && !capabilities.data.deepAudit && <p className="workspace-note">Deep scans need a configured project database. Quick scans are available now.</p>}
                 <div className="form-footnote"><LockKeyhole size={13} /> Public pages only. No account needed.</div>
-                {audit.error && <p className="audit-error" role="alert">{audit.error.message}</p>}
+                {(audit.error || deep.error || storageError) && <p className="audit-error" role="alert">{storageError || audit.error?.message || deep.error?.message}</p>}
               </form>
 
               <div className="trust-strip">
@@ -153,7 +169,7 @@ export default function Home() {
             <div className="workflow-title"><span className="section-kicker">SIMPLE BY DESIGN</span><h2>From website to<br />workable checklist.</h2></div>
             <div className="workflow-steps">
               <div className="workflow-step"><span>01</span><div><h3>Enter a URL</h3><p>Start with a public page on your website.</p></div></div>
-              <div className="workflow-step"><span>02</span><div><h3>We scan the discoverable site</h3><p>Auditly follows sitemap entries and same-origin links until the crawl is complete or its safety ceiling is reached.</p></div></div>
+              <div className="workflow-step"><span>02</span><div><h3>We scan the discoverable site</h3><p>Auditly follows sitemap entries and same-origin links within the audit time and page limits; larger sites receive a partial report.</p></div></div>
               <div className="workflow-step"><span>03</span><div><h3>Choose your next fix</h3><p>Read the findings by priority and print a report you can share.</p></div></div>
             </div>
             <a className="workflow-link" href="#audit-form">Check my website <ArrowUpRight size={17} /></a>
