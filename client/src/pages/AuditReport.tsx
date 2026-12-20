@@ -33,7 +33,7 @@ import Brand from "@/components/Brand";
 import { trpc } from "@/lib/trpc";
 import { currentReport, saveQuickReport } from "@/lib/auditHistory";
 import type { AuditCategory, AuditCheck, AuditReport as ReportData, AuditStatus, DevicePerformance } from "@shared/audit";
-const CURRENT_AUDIT_REPORT_VERSION = 5;
+const CURRENT_AUDIT_REPORT_VERSION = 6;
 
 function readSavedReport(): ReportData | null {
   try {
@@ -44,7 +44,7 @@ function readSavedReport(): ReportData | null {
       return null;
     }
     report.pages = (report.pages ?? []).map(page => ({ ...page, metaDescription: page.metaDescription ?? "", checks: page.checks ?? [], crawlDepth: page.crawlDepth ?? 0, inboundInternalLinks: page.inboundInternalLinks ?? 0, orphan: page.orphan ?? false }));
-    report.crawl = { ...(report.crawl ?? {}), pagesDiscovered: report.crawl?.pagesDiscovered ?? report.pages.length, pagesSkipped: report.crawl?.pagesSkipped ?? 0, crawlLimit: report.crawl?.crawlLimit ?? report.pages.length, complete: report.crawl?.complete ?? true, blockedByRobots: report.crawl?.blockedByRobots ?? 0, maxDepth: report.crawl?.maxDepth ?? 0, orphanPages: report.crawl?.orphanPages ?? 0, duplicateTitleGroups: report.crawl?.duplicateTitleGroups ?? 0, duplicateMetaGroups: report.crawl?.duplicateMetaGroups ?? 0, sitemapOnlyUrls: report.crawl?.sitemapOnlyUrls ?? 0, crawledNotInSitemap: report.crawl?.crawledNotInSitemap ?? 0 };
+    report.crawl = { ...(report.crawl ?? {}), pagesDiscovered: report.crawl?.pagesDiscovered ?? report.pages.length, pagesSkipped: report.crawl?.pagesSkipped ?? 0, crawlLimit: report.crawl?.crawlLimit ?? report.pages.length, complete: report.crawl?.complete ?? true, blockedByRobots: report.crawl?.blockedByRobots ?? 0, maxDepth: report.crawl?.maxDepth ?? 0, orphanPages: report.crawl?.orphanPages ?? 0, duplicateTitleGroups: report.crawl?.duplicateTitleGroups ?? 0, duplicateMetaGroups: report.crawl?.duplicateMetaGroups ?? 0, sitemapOnlyUrls: report.crawl?.sitemapOnlyUrls ?? 0, crawledNotInSitemap: report.crawl?.crawledNotInSitemap ?? 0, linkProfile: report.crawl?.linkProfile ?? { internal: 0, externalFollow: 0, externalNofollow: 0 } };
     if (!report.metrics.devicePerformance) {
       const legacyResult = (strategy: "mobile" | "desktop"): DevicePerformance => ({
         strategy,
@@ -235,6 +235,20 @@ export default function AuditReport() {
   const scannedDate = new Date(report.scannedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const categories = Array.from(new Set(report.checks.map(item => item.category)));
   const selectedPage = report.pages.find(page => page.url === selectedPageUrl) ?? null;
+  const linkProfile = report.crawl.linkProfile;
+  const totalProfileLinks = linkProfile.internal + linkProfile.externalFollow + linkProfile.externalNofollow;
+  const severityOrder = { critical: 0, high: 1, medium: 2, low: 3 };
+  const needsAction = report.checks.filter(item => item.status === "fail" || item.status === "warning");
+  const actionPlan = [
+    { window: "Days 1–30", focus: "Critical and high priority", levels: new Set(["critical", "high"]), description: "Start with the issues that need the quickest attention." },
+    { window: "Days 31–60", focus: "Medium priority", levels: new Set(["medium"]), description: "Schedule these fixes after urgent issues are under control." },
+    { window: "Days 61–90", focus: "Low priority", levels: new Set(["low"]), description: "Plan these improvements and review them during routine maintenance." },
+  ].map(group => ({
+    ...group,
+    checks: needsAction
+      .filter(item => group.levels.has(item.severity))
+      .sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity] || b.affectedPages - a.affectedPages),
+  }));
 
   return (
     <div className="report-page">
@@ -253,6 +267,32 @@ export default function AuditReport() {
             <div><strong>{issueCount}</strong><span>Actionable findings</span></div>
             <div><strong>{report.crawl.brokenLinks}</strong><span>Broken links</span></div>
           </div>
+          <div className="pdf-category-health">
+            <h2>Category health</h2>
+            <div className="pdf-category-grid">
+              {report.categories.map(category => <div className="pdf-category-item" key={category.category}>
+                <div><strong>{category.category}</strong><b>{category.score}<small>/100</small></b></div>
+                <div className="pdf-category-track"><span style={{ width: `${category.score}%`, backgroundColor: scoreColor(category.score) }} /></div>
+                <small>{category.issues} issue{category.issues === 1 ? "" : "s"} · {category.checks} checks</small>
+              </div>)}
+            </div>
+          </div>
+          <div className="pdf-link-health">
+            <div className="pdf-link-heading"><h2>Link profile</h2><span>Across scanned pages</span></div>
+            {totalProfileLinks > 0 ? <>
+              <div className="pdf-link-stacked-bar" role="img" aria-label={`${linkProfile.internal} internal, ${linkProfile.externalFollow} external followed, and ${linkProfile.externalNofollow} external nofollow links found`}>
+                <span style={{ width: `${linkProfile.internal / totalProfileLinks * 100}%`, background: "#3878dc" }} />
+                <span style={{ width: `${linkProfile.externalFollow / totalProfileLinks * 100}%`, background: "#2a9b6d" }} />
+                <span style={{ width: `${linkProfile.externalNofollow / totalProfileLinks * 100}%`, background: "#d95b66" }} />
+              </div>
+              <div className="pdf-link-legend">
+                <span><i className="pdf-link-internal" />Internal <strong>{linkProfile.internal}</strong></span>
+                <span><i className="pdf-link-follow" />External · follow <strong>{linkProfile.externalFollow}</strong></span>
+                <span><i className="pdf-link-nofollow" />External · nofollow <strong>{linkProfile.externalNofollow}</strong></span>
+              </div>
+            </> : <p className="pdf-link-empty">No HTTP/HTTPS links were found in the scanned pages.</p>}
+            <p className="pdf-link-note">Counts come from scanned HTML. “Follow” and “nofollow” reflect link attributes; external destinations are not probed.</p>
+          </div>
           <div className="pdf-cover-priorities">
             <h2>Recommended first steps</h2>
             {report.checks.filter(item => item.status === "fail" || item.status === "warning").sort((a, b) => {
@@ -260,6 +300,18 @@ export default function AuditReport() {
               return order[a.severity] - order[b.severity] || b.affectedPages - a.affectedPages;
             }).slice(0, 4).map((item, index) => <div className="pdf-priority-item" key={item.id}><span>{String(index + 1).padStart(2, "0")}</span><div><strong>{item.title}</strong><p>{item.recommendation}</p><small>{item.affectedPages} affected page{item.affectedPages === 1 ? "" : "s"} · {item.category}</small></div></div>)}
             {!report.checks.some(item => item.status === "fail" || item.status === "warning") && <p>No actionable issues were found in the checks this scan could perform.</p>}
+          </div>
+        </section>
+        <section className="pdf-action-plan print-only" aria-label="Suggested 30 60 90 day action plan">
+          <div className="section-row-heading"><div><span className="section-kicker">SUGGESTED ROADMAP</span><h2>A practical 30 / 60 / 90-day plan</h2><p>Use severity to sequence fixes; confirm effort and ownership with your team.</p></div></div>
+          <div className="pdf-roadmap-grid">
+            {actionPlan.map(group => <article className="pdf-roadmap-phase" key={group.window}>
+              <div className="pdf-roadmap-heading"><span>{group.window}</span><strong>{group.checks.length} item{group.checks.length === 1 ? "" : "s"}</strong></div>
+              <h3>{group.focus}</h3>
+              <p className="pdf-roadmap-description">{group.description}</p>
+              {group.checks.length ? <ol>{group.checks.slice(0, 4).map(item => <li key={item.id}><strong>{item.title}</strong><span>{item.recommendation}</span><small>{item.affectedPages} affected page{item.affectedPages === 1 ? "" : "s"}</small></li>)}</ol> : <p className="pdf-roadmap-empty">No findings in this priority band.</p>}
+              {group.checks.length > 4 && <p className="pdf-roadmap-more">Plus {group.checks.length - 4} more in the complete check register.</p>}
+            </article>)}
           </div>
         </section>
         <div className="report-title-row">

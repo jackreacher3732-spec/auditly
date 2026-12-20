@@ -84,6 +84,14 @@ describe("safe, time-bounded audit networking", () => {
     expect(report.crawl.pagesSkipped).toBe(16);
     expect(report.crawl.linksChecked).toBe(40);
   });
+  it("summarizes internal, followed external and nofollow links from crawled HTML", async () => {
+    const links = '<a href="/about">Internal</a><a href="https://outside.example/follow">Follow</a><a href="https://outside.example/nofollow" rel="ugc nofollow">No follow</a><a href="mailto:hello@example.com">Email</a>';
+    serve(url => url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml"
+      ? { status: 404, body: "" }
+      : { body: html(url.pathname === "/" ? links : "") });
+    const report = await runWebsiteAudit("https://example.com");
+    expect(report.crawl.linkProfile).toEqual({ internal: 1, externalFollow: 1, externalNofollow: 1 });
+  });
 });
 
 describe("resumable deep audit", () => {

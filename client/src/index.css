@@ -902,3 +902,58 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .pdf-page-metrics { display: flex; flex-wrap: wrap; gap: 3px 12px; padding-top: 5px; border-top: 1px solid #eef0ed; color: #45534c; font-size: 8px; }
   .pdf-page-metrics strong { color: #7c8780; font-weight: 650; }
 }
+
+
+/* Suggested severity-based roadmap in the printable report. */
+.pdf-action-plan { display: none; }
+@media print {
+  .pdf-action-plan { display: block !important; margin: 18px 0 22px; break-inside: avoid; }
+  .pdf-roadmap-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 8px; margin-top: 10px; }
+  .pdf-roadmap-phase { min-width: 0; padding: 9px 10px; border: 1px solid #e4e9e4; border-radius: 8px; background: #fbfcfa; break-inside: avoid; }
+  .pdf-roadmap-heading { display: flex; justify-content: space-between; gap: 5px; padding-bottom: 6px; border-bottom: 1px solid #e8ece7; color: #d9572b; font-size: 8px; font-weight: 800; }
+  .pdf-roadmap-heading strong { color: #78847d; font-weight: 650; }
+  .pdf-roadmap-phase h3 { margin: 7px 0 3px; color: #293631; font-size: 10px; }
+  .pdf-roadmap-description, .pdf-roadmap-empty, .pdf-roadmap-more { margin: 0; color: #78847d; font-size: 7.5px; line-height: 1.4; }
+  .pdf-roadmap-phase ol { display: grid; gap: 6px; margin: 8px 0 0; padding: 0 0 0 16px; }
+  .pdf-roadmap-phase li { padding-left: 1px; color: #d9572b; font-size: 8px; break-inside: avoid; }
+  .pdf-roadmap-phase li strong { display: block; color: #334039; font-size: 8px; line-height: 1.35; }
+  .pdf-roadmap-phase li span { display: block; margin-top: 2px; color: #56635c; font-size: 7.5px; line-height: 1.4; }
+  .pdf-roadmap-phase li small { display: block; margin-top: 2px; color: #87918b; font-size: 7px; }
+  .pdf-roadmap-more { margin-top: 6px; color: #d9572b; }
+}
+
+
+/* Compact category scorecards for the PDF executive summary. */
+@media print {
+  .pdf-category-health { margin-top: 12px; }
+  .pdf-category-health > h2 { margin: 0 0 7px; color: #26332f; font-size: 12px; }
+  .pdf-category-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 6px; }
+  .pdf-category-item { padding: 7px 8px; border: 1px solid #e6ebe6; border-radius: 7px; background: #fff; break-inside: avoid; }
+  .pdf-category-item > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .pdf-category-item > div:first-child > strong { color: #36443d; font-size: 8px; }
+  .pdf-category-item b { color: #26332f; font-size: 11px; white-space: nowrap; }
+  .pdf-category-item b small { margin-left: 1px; color: #87928c; font-size: 7px; }
+  .pdf-category-track { height: 4px; margin: 5px 0 3px; overflow: hidden; border-radius: 5px; background: #edf0ed; }
+  .pdf-category-track span { display: block; height: 100%; border-radius: inherit; }
+  .pdf-category-item > small { color: #7a8680; font-size: 7px; }
+}
+
+
+/* Scanned link profile summary for the PDF cover. */
+@media print {
+  .pdf-link-health { margin-top: 11px; padding: 8px 9px; border: 1px solid #e6ebe6; border-radius: 8px; background: #fff; break-inside: avoid; }
+  .pdf-link-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .pdf-link-heading h2 { margin: 0; color: #26332f; font-size: 11px; }
+  .pdf-link-heading span { color: #87918b; font-size: 7px; }
+  .pdf-link-stacked-bar { display: flex; height: 7px; margin-top: 7px; overflow: hidden; border-radius: 6px; background: #edf0ed; }
+  .pdf-link-stacked-bar span { display: block; min-width: 0; height: 100%; }
+  .pdf-link-legend { display: flex; flex-wrap: wrap; gap: 5px 14px; margin-top: 6px; }
+  .pdf-link-legend > span { display: inline-flex; align-items: center; gap: 4px; color: #66736d; font-size: 7px; }
+  .pdf-link-legend i { width: 6px; height: 6px; border-radius: 50%; }
+  .pdf-link-legend strong { color: #293631; font-size: 8px; }
+  .pdf-link-internal { background: #3878dc; }
+  .pdf-link-follow { background: #2a9b6d; }
+  .pdf-link-nofollow { background: #d95b66; }
+  .pdf-link-note { margin: 5px 0 0; color: #87918b; font-size: 6.5px; line-height: 1.35; }
+  .pdf-link-empty { margin: 6px 0 0; color: #77847d; font-size: 8px; }
+}

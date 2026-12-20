@@ -99,6 +99,7 @@ export interface AuditReport {
     duplicateMetaGroups: number;
     sitemapOnlyUrls: number;
     crawledNotInSitemap: number;
+    linkProfile: { internal: number; externalFollow: number; externalNofollow: number };
   };
   metrics: {
     responseMs: number;
