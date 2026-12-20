@@ -488,6 +488,36 @@ async function analyzePage(url: string, deadline: number): Promise<PageResult> {
   const noindex = /\bnoindex\b/.test(`${robotsMeta} ${xRobots}`);
   const pageChecks: AuditCheck[] = [];
 
+  const htmlOpening = html.match(/<html\b[^>]*>/i)?.[0] ?? "";
+  const documentLanguage = attribute(htmlOpening, "lang")?.toLowerCase() ?? "";
+  const languageValid = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(documentLanguage);
+  pageChecks.push(check("document-language", "Document language", "Technical SEO", languageValid ? "pass" : "warning", "low",
+    languageValid ? "The HTML document declares the language as " + documentLanguage + "." : "The HTML document is missing a valid lang attribute.",
+    "Add the correct BCP 47 language tag to the root html element, for example lang=\"en\".", final,
+    documentLanguage || "No html lang attribute"));
+
+  const hasMetaCharset = /<meta\b[^>]*\bcharset\s*=\s*["']?[a-z0-9._-]+/i.test(html);
+  const hasHeaderCharset = /\bcharset\s*=/i.test(fetched.headers.get("content-type") ?? "");
+  const charsetDeclared = hasMetaCharset || hasHeaderCharset;
+  pageChecks.push(check("character-encoding", "Character encoding", "Technical SEO", charsetDeclared ? "pass" : "warning", "low",
+    charsetDeclared ? "A character encoding is declared in the HTML or HTTP response." : "No character encoding declaration was found in the HTML or HTTP response.",
+    "Declare UTF-8 with a meta charset tag near the start of the document or send a charset in the Content-Type header.", final,
+    hasMetaCharset ? "HTML meta charset" : hasHeaderCharset ? "HTTP Content-Type charset" : undefined));
+
+  const unlabeledAnchors = elementBlocks(html, "a").filter(block => {
+    const hasNamedAttribute = Boolean(attribute(block.opening, "aria-label") || attribute(block.opening, "aria-labelledby") || attribute(block.opening, "title"));
+    const hasText = Boolean(textOnly(block.inner));
+    const hasImageAlt = /<img\b[^<>]*\balt\s*=\s*["'][^"']+["']/i.test(block.inner);
+    const hasSvgName = /<svg\b[^<>]*\baria-label\s*=|<title\b[^<>]*>[^<]+<\/title>/i.test(block.inner);
+    return !hasNamedAttribute && !hasText && !hasImageAlt && !hasSvgName;
+  });
+  pageChecks.push(check("link-accessible-name", "Links with no accessible name", "Technical SEO", unlabeledAnchors.length ? "warning" : "pass", "low",
+    unlabeledAnchors.length
+      ? unlabeledAnchors.length + " link" + (unlabeledAnchors.length === 1 ? " has" : "s have") + " no visible text, accessible label, or image alt text."
+      : "Every analyzed link has visible text or an accessible label.",
+    "Give each link descriptive visible text or an accessible name so visitors and assistive technology can identify its destination.", final,
+    unlabeledAnchors.slice(0, 5).map(block => attribute(block.opening, "href") ?? "(no href)").join(" · ") || undefined));
+
   const titleStatus: AuditStatus = !title ? "fail" : title.length < 30 || title.length > 60 ? "warning" : "pass";
   pageChecks.push(check("page-title", "Title tag", "On-page SEO", titleStatus, "high",
     !title ? "No title tag was found." : `The title contains ${title.length} characters.`,
@@ -1035,12 +1065,24 @@ async function assembleAuditReport(state: AuditCrawlState, linkDeadline: number,
     coreWebVitalsNote,
     "Use the mobile/desktop field-data panel to review the 75th-percentile LCP, INP, and CLS experience; URL-level or origin-level coverage is labelled separately.", baseUrl,
     fieldEvidence || undefined));
-  const robotsStatus = robots.result && robots.result.status >= 200 && robots.result.status < 400 ? "pass" : "warning";
+  const robotsNotFound = robots.result?.status === 404 || robots.result?.status === 410;
+  const robotsStatus: AuditStatus = robots.result && robots.result.status >= 200 && robots.result.status < 400
+    ? "pass"
+    : robotsNotFound ? "info" : "warning";
   const disallowsAll = /^\s*user-agent:\s*\*\s*(?:\r?\n)(?:(?!\s*user-agent:)[^\n]*\n)*\s*disallow:\s*\/\s*(?:#.*)?$/im.test(robotsText);
-  globalChecks.push(check("robots-txt", "robots.txt availability", "Technical SEO", robotsStatus, "medium",
-    robotsStatus === "pass" ? `robots.txt returned HTTP ${robots.result?.status}${disallowsAll ? " and appears to block all crawlers" : ""}.` : "robots.txt was missing or could not be read at the site's root.",
-    disallowsAll ? "Review the rule that blocks all crawlers and allow access to public pages intended for search." : "Publish a valid robots.txt file to make crawl guidance explicit.", baseUrl));
-  if (disallowsAll) globalChecks[globalChecks.length - 1] = { ...globalChecks[globalChecks.length - 1], status: "fail", severity: "high" };
+  globalChecks.push(check("robots-txt", "robots.txt availability", "Technical SEO", disallowsAll ? "fail" : robotsStatus, disallowsAll ? "high" : "medium",
+    disallowsAll
+      ? "robots.txt appears to disallow all crawlers."
+      : robotsStatus === "pass"
+        ? `robots.txt returned HTTP ${robots.result?.status}.`
+        : robotsNotFound
+          ? `robots.txt returned HTTP ${robots.result?.status}; no file is published, so this file is not restricting crawlers.`
+          : "robots.txt could not be fetched successfully from the site's root.",
+    disallowsAll
+      ? "Review the rule that blocks all crawlers and allow access to public pages intended for search."
+      : robotsNotFound
+        ? "A robots.txt file is optional; publish one only if you need explicit crawl rules."
+        : "Make robots.txt publicly reachable and return a successful response.", baseUrl));
     if (robotsStatus === "pass" && robotsText.trim()) {
     const robotsIssues = robotsText
       .split(/\r?\n/)
@@ -1078,6 +1120,40 @@ return true;
     sitemapValid ? `An XML sitemap was found with ${sitemap.locs.length} listed URL${sitemap.locs.length === 1 ? "" : "s"}.` : "No readable XML sitemap was found at the declared or standard sitemap URL.",
     "Publish an XML sitemap containing canonical, indexable pages and reference it from robots.txt.", baseUrl,
     sitemapValid ? sitemap.url : undefined));
+
+  const sitemapCrawledPages = pages.filter(page => sitemapSet.has(page.url));
+  const sitemapHttpIssues = sitemapCrawledPages.filter(page => page.statusCode >= 400);
+  const sitemapHttpStatus: AuditStatus = sitemapHttpIssues.length
+    ? sitemapHttpIssues.some(page => page.statusCode === 404 || page.statusCode === 410) ? "fail" : "warning"
+    : sitemapCrawledPages.length ? "pass" : "info";
+  globalChecks.push(check("sitemap-url-http-status", "Sitemap URLs with HTTP errors", "Technical SEO", sitemapHttpStatus, sitemapHttpIssues.length ? "high" : "low",
+    sitemapHttpIssues.length
+      ? `${sitemapHttpIssues.length} crawled URL${sitemapHttpIssues.length === 1 ? " listed" : "s listed"} in the sitemap returned an HTTP error.`
+      : sitemapCrawledPages.length ? "No HTTP error was found on the sitemap URLs this scan successfully checked." : "No sitemap URL was successfully crawled for an HTTP status check.",
+    "Fix server errors on important sitemap pages, and remove permanently missing URLs from the sitemap.",
+    sitemapHttpIssues[0]?.url ?? sitemapCrawledPages[0]?.url ?? baseUrl,
+    sitemapHttpIssues.slice(0, 5).map(page => `HTTP ${page.statusCode} ${page.url}`).join(" · ") || undefined));
+
+  const sitemapNoindexPages = sitemapCrawledPages.filter(page => page.checks.some(item => item.id === "indexability" && item.status === "fail"));
+  globalChecks.push(check("sitemap-noindex", "Noindex pages listed in sitemap", "Technical SEO", sitemapNoindexPages.length ? "warning" : sitemapCrawledPages.length ? "pass" : "info", sitemapNoindexPages.length ? "high" : "low",
+    sitemapNoindexPages.length
+      ? `${sitemapNoindexPages.length} crawled sitemap URL${sitemapNoindexPages.length === 1 ? " has" : "s have"} a noindex directive.`
+      : sitemapCrawledPages.length ? "No noindex directive was found on sitemap URLs this scan successfully checked." : "No sitemap URL was successfully crawled for an indexability check.",
+    "Remove noindex URLs from the sitemap, or remove the noindex directive if the page should appear in search results.",
+    sitemapNoindexPages[0]?.url ?? sitemapCrawledPages[0]?.url ?? baseUrl,
+    sitemapNoindexPages.slice(0, 5).map(page => page.url).join(" · ") || undefined));
+
+  const sitemapBlockedByRobots = sitemapOnlyUrls.filter(isRobotsBlocked);
+  const robotsSitemapStatus: AuditStatus = sitemapBlockedByRobots.length ? "warning" : sitemapSet.size && crawlComplete ? "pass" : "info";
+  globalChecks.push(check("robots-blocked-sitemap-urls", "Sitemap URLs blocked by robots.txt", "Technical SEO", robotsSitemapStatus, sitemapBlockedByRobots.length ? "high" : "low",
+    sitemapBlockedByRobots.length
+      ? `${sitemapBlockedByRobots.length} sitemap URL${sitemapBlockedByRobots.length === 1 ? " is" : "s are"} blocked by robots.txt rules.`
+      : !sitemapSet.size ? "No sitemap URLs were available to compare with robots.txt rules."
+        : crawlComplete ? "No sitemap URL was blocked by robots.txt."
+          : "No blocked sitemap URL was identified, but this crawl was partial so some sitemap paths may not have been checked.",
+    "If these pages should be indexed, adjust robots.txt to allow crawling; if the block is intentional, remove those URLs from the sitemap.",
+    sitemapBlockedByRobots[0] ?? sitemapCrawledPages[0]?.url ?? baseUrl,
+    sitemapBlockedByRobots.slice(0, 5).join(" · ") || undefined));
 
   globalChecks.push(check("orphan-pages", "Orphan pages", "Technical SEO", orphanPages ? (crawlComplete ? "warning" : "info") : crawlComplete ? "pass" : "info", orphanPages ? "high" : "low",
     orphanPages ? `${orphanPages} crawled page${orphanPages === 1 ? " has" : "s have"} no inbound internal HTML links.` : "Every crawled page has at least one inbound internal HTML link or is the homepage.",
