@@ -11,7 +11,7 @@ export type TrpcContext = {
 export async function createContext(
   opts: CreateExpressContextOptions
 ): Promise<TrpcContext> {
-  if (opts.info.calls.length > 0 && opts.info.calls.every(call => call.path === "audit.run")) {
+  if (opts.info.calls.length > 0 && opts.info.calls.every(call => call.path.startsWith("audit."))) {
     return { req: opts.req, res: opts.res, user: null };
   }
   let user: User | null = null;

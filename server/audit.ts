@@ -46,7 +46,6 @@ type PageResult = {
   page: AuditPage;
   checks: AuditCheck[];
   anchors: string[];
-  headers: Headers;
   finalUrl: string;
   truncated: boolean;
 };
@@ -121,7 +120,7 @@ const failInput = (message: string): never => {
   throw new TRPCError({ code: "BAD_REQUEST", message });
 };
 
-function normalizeInputUrl(raw: string): URL {
+export function normalizeInputUrl(raw: string): URL {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 2048) return failInput("Enter a website URL (up to 2,048 characters).");
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && !/^https?:\/\//i.test(trimmed)) return failInput("Only public HTTP and HTTPS websites can be audited.");
@@ -471,7 +470,7 @@ async function analyzePage(url: string, deadline: number): Promise<PageResult> {
       inboundInternalLinks: 0,
       orphan: false,
     };
-    return { page: unavailablePage, checks: [unavailableCheck], anchors: [], headers: fetched.headers, finalUrl: final, truncated: fetched.truncated };
+    return { page: unavailablePage, checks: [unavailableCheck], anchors: [], finalUrl: final, truncated: fetched.truncated };
   }
   const title = (tagTexts(html, "title")[0] ?? "").slice(0, 300);
   const description = (getMetaContent(html, "description") ?? "").slice(0, 500);
@@ -682,7 +681,7 @@ async function analyzePage(url: string, deadline: number): Promise<PageResult> {
     inboundInternalLinks: 0,
     orphan: false,
   };
-  return { page, checks: pageChecks, anchors, headers: fetched.headers, finalUrl: final, truncated: fetched.truncated };
+  return { page, checks: pageChecks, anchors, finalUrl: final, truncated: fetched.truncated };
 }
 
 function uniqueInternalUrls(values: string[], base: string): string[] {
@@ -806,13 +805,27 @@ function categoryScore(items: AuditCheck[]): number {
   return Math.max(0, Math.round(((total - lost) / total) * 100));
 }
 
-export async function runWebsiteAudit(rawUrl: string): Promise<AuditReport> {
-  const input = normalizeInputUrl(rawUrl);
-  const started = Date.now();
-  const deadline = started + AUDIT_BUDGET_MS;
+export const QUICK_CRAWL_LIMIT = MAX_CRAWL_PAGES;
+export const DEEP_CRAWL_LIMIT = 100;
 
+export interface AuditCrawlState {
+  inputUrl: string;
+  root: PageResult;
+  robots: { result: Pick<FetchResult, "status" | "body" | "truncated"> | null; error?: string };
+  sitemap: { result: Pick<FetchResult, "status" | "body"> | null; url: string; locs: string[]; documents: number; complete: boolean };
+  discovered: string[];
+  discoveryCapped: boolean;
+  depthByUrl: Record<string, number>;
+  queue: string[];
+  extraPages: PageResult[];
+  blockedByRobots: number;
+  pagesSkipped: number;
+  crawlLimit: number;
+}
+
+async function loadRoot(input: URL, deadline: number): Promise<PageResult> {
   let root: PageResult;
-  try { root = await analyzePage(input.href, started + 9_000); }
+  try { root = await analyzePage(input.href, deadline); }
   catch (error) {
     throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error && /private|reserved|not permitted|not HTTP|not be resolved/i.test(error.message) ? error.message : "The website could not be reached or did not respond in time. Check the URL and try again." });
   }
@@ -820,34 +833,68 @@ export async function runWebsiteAudit(rawUrl: string): Promise<AuditReport> {
   if (root.page.title === "Unverified response") {
     throw new TRPCError({ code: "BAD_REQUEST", message: "The website did not return usable public HTML. Check the URL or try again later." });
   }
+  return root;
+}
+
+async function prepareCrawl(input: URL, root: PageResult, robotsDeadline: number, sitemapDeadline: number, crawlLimit: number): Promise<AuditCrawlState> {
   const baseUrl = root.finalUrl;
-  const crawlDeadline = started + 29_000;
-  const linkDeadline = started + 37_000;
-  const robotsPromise = readRobots(baseUrl, started + 15_000);
-  const devicePerformancePromise = runPageSpeedDiagnostics(root.finalUrl, deadline);
-  const httpsProbePromise = new URL(baseUrl).protocol === "http:"
-    ? fetchPublic(baseUrl.replace(/^http:/, "https:"), started + 20_000, "HEAD").catch(() => null)
-    : Promise.resolve(null);
-  const [robots] = await Promise.all([robotsPromise]);
-  const robotsText = robots.result?.body ?? "";
-  const isRobotsBlocked = robotsMatcher(robotsText);
-  const sitemap = await readSitemap(baseUrl, robotsText, started + 19_000);
-  const discovered = new Set<string>([root.finalUrl]);
+  const fetchedRobots = await readRobots(baseUrl, robotsDeadline);
+  const robotsText = fetchedRobots.result?.body ?? "";
+  const fetchedSitemap = await readSitemap(baseUrl, robotsText, sitemapDeadline);
+  const robots = { result: fetchedRobots.result ? {
+    status: fetchedRobots.result.status, body: fetchedRobots.result.body,
+    truncated: fetchedRobots.result.truncated,
+  } : null, error: fetchedRobots.error };
+  const sitemap = { ...fetchedSitemap, locs: uniqueInternalUrls(fetchedSitemap.locs, baseUrl),
+    result: fetchedSitemap.result ? {
+      status: fetchedSitemap.result.status,
+      body: /<(?:urlset|sitemapindex)\b/i.test(fetchedSitemap.result.body) ? "<urlset>" : "",
+    } : null,
+  };
+  const discovered = [root.finalUrl];
   let discoveryCapped = false;
-  const depthByUrl = new Map<string, number>();
+  const depthByUrl: Record<string, number> = {};
   const queue: string[] = [];
   for (const url of uniqueInternalUrls([...root.anchors, ...sitemap.locs], baseUrl)) {
-    if (url !== root.finalUrl && !depthByUrl.has(url)) {
-      if (depthByUrl.size >= MAX_DISCOVERED_LINKS) { discoveryCapped = true; break; }
-      depthByUrl.set(url, 1); queue.push(url);
+    if (url !== root.finalUrl && depthByUrl[url] === undefined) {
+      if (queue.length >= MAX_DISCOVERED_LINKS) { discoveryCapped = true; break; }
+      depthByUrl[url] = 1; queue.push(url);
     }
   }
   const extraPages: PageResult[] = [];
   let blockedByRobots = 0;
   let pagesSkipped = 0;
-  while (queue.length && discovered.size < MAX_CRAWL_PAGES && remainingMs(crawlDeadline) > 0) {
+  if (crawlLimit > MAX_CRAWL_PAGES && root.anchors.length > 300) {
+    root.anchors = root.anchors.slice(0, 300);
+    discoveryCapped = true;
+  }
+  return { inputUrl: input.href, root, robots, sitemap, discovered, discoveryCapped, depthByUrl,
+    queue, extraPages, blockedByRobots, pagesSkipped, crawlLimit };
+}
+
+export async function initializeDeepCrawl(rawUrl: string): Promise<AuditCrawlState> {
+  const started = Date.now();
+  const input = normalizeInputUrl(rawUrl);
+  const root = await loadRoot(input, started + 9_000);
+  return prepareCrawl(input, root, started + 17_000, started + 30_000, DEEP_CRAWL_LIMIT);
+}
+
+export function crawlFinished(state: AuditCrawlState): boolean {
+  return !state.queue.length || state.discovered.length >= state.crawlLimit;
+}
+
+export async function advanceAuditCrawl(state: AuditCrawlState, crawlDeadline: number, maxBatches = Infinity): Promise<void> {
+  const { root, queue, extraPages } = state;
+  const baseUrl = root.finalUrl;
+  const isRobotsBlocked = robotsMatcher(state.robots.result?.body ?? "");
+  const discovered = new Set(state.discovered);
+  const depthByUrl = new Map(Object.entries(state.depthByUrl));
+  let { discoveryCapped, blockedByRobots, pagesSkipped } = state;
+  let batches = 0;
+  while (queue.length && discovered.size < state.crawlLimit && remainingMs(crawlDeadline) > 0 && batches < maxBatches) {
+    batches += 1;
     const batch: string[] = [];
-    while (queue.length && batch.length < CRAWL_BATCH_SIZE && discovered.size < MAX_CRAWL_PAGES) {
+    while (queue.length && batch.length < CRAWL_BATCH_SIZE && discovered.size < state.crawlLimit) {
       const url = queue.shift()!;
       if (discovered.has(url)) continue;
       discovered.add(url);
@@ -858,6 +905,11 @@ export async function runWebsiteAudit(rawUrl: string): Promise<AuditReport> {
     const crawled = await Promise.allSettled(batch.map(url => analyzePage(url, crawlDeadline)));
     for (const [index, result] of crawled.entries()) {
       if (result.status !== "fulfilled" || result.value.page.title === "Unverified response") { pagesSkipped += 1; continue; }
+      if (new URL(result.value.finalUrl).origin !== new URL(baseUrl).origin) { pagesSkipped += 1; continue; }
+      if (state.crawlLimit > MAX_CRAWL_PAGES && result.value.anchors.length > 300) {
+        result.value.anchors = result.value.anchors.slice(0, 300);
+        discoveryCapped = true;
+      }
       if (extraPages.some(page => page.finalUrl === result.value.finalUrl) || result.value.finalUrl === root.finalUrl) continue;
       result.value.page.crawlDepth = depthByUrl.get(batch[index]) ?? 1;
       extraPages.push(result.value);
@@ -869,8 +921,19 @@ export async function runWebsiteAudit(rawUrl: string): Promise<AuditReport> {
       }
     }
   }
-  pagesSkipped += queue.length;
-  const crawlComplete = !discoveryCapped && !root.truncated && root.anchors.length < MAX_DISCOVERED_LINKS && extraPages.every(page => !page.truncated && page.anchors.length < MAX_DISCOVERED_LINKS) && queue.length === 0 && pagesSkipped === 0 && sitemap.complete && !robots.error && !robots.result?.truncated && discovered.size < MAX_CRAWL_PAGES;
+  Object.assign(state, { discovered: [...discovered], depthByUrl: Object.fromEntries(depthByUrl),
+    discoveryCapped, blockedByRobots, pagesSkipped });
+}
+
+async function assembleAuditReport(state: AuditCrawlState, linkDeadline: number,
+  devicePerformancePromise: ReturnType<typeof runPageSpeedDiagnostics>, httpsProbePromise: Promise<FetchResult | null>): Promise<AuditReport> {
+  const { root, robots, sitemap, queue, extraPages, discovered, blockedByRobots } = state;
+  const input = new URL(state.inputUrl);
+  const baseUrl = root.finalUrl;
+  const robotsText = robots.result?.body ?? "";
+  const isRobotsBlocked = robotsMatcher(robotsText);
+  const pagesSkipped = state.pagesSkipped + queue.length;
+  const crawlComplete = !state.discoveryCapped && !root.truncated && root.anchors.length < MAX_DISCOVERED_LINKS && extraPages.every(page => !page.truncated && page.anchors.length < MAX_DISCOVERED_LINKS) && queue.length === 0 && pagesSkipped === 0 && sitemap.complete && !robots.error && !robots.result?.truncated && discovered.length < state.crawlLimit;
   root.page.crawlDepth = 0;
   const allResults = [root, ...extraPages];
   const pageUrlSet = new Set(allResults.map(result => result.page.url));
@@ -1088,9 +1151,9 @@ return true;
       linksChecked: linkResults.length,
       brokenLinks: brokenLinksCount,
       sitemapUrls: sitemap.locs.length,
-      pagesDiscovered: discovered.size + queue.length,
+      pagesDiscovered: discovered.length + queue.length,
       pagesSkipped,
-      crawlLimit: MAX_CRAWL_PAGES,
+      crawlLimit: state.crawlLimit,
       complete: crawlComplete,
       blockedByRobots,
       maxDepth,
@@ -1111,4 +1174,28 @@ return true;
     },
   };
   return report;
+}
+
+export async function finishDeepCrawl(state: AuditCrawlState): Promise<AuditReport> {
+  const started = Date.now();
+  const baseUrl = state.root.finalUrl;
+  const devicePerformancePromise = runPageSpeedDiagnostics(baseUrl, started + AUDIT_BUDGET_MS);
+  const httpsProbePromise = new URL(baseUrl).protocol === "http:"
+    ? fetchPublic(baseUrl.replace(/^http:/, "https:"), started + 12_000, "HEAD").catch(() => null)
+    : Promise.resolve(null);
+  return assembleAuditReport(state, started + 15_000, devicePerformancePromise, httpsProbePromise);
+}
+
+export async function runWebsiteAudit(rawUrl: string): Promise<AuditReport> {
+  const input = normalizeInputUrl(rawUrl);
+  const started = Date.now();
+  const root = await loadRoot(input, started + 9_000);
+  const baseUrl = root.finalUrl;
+  const devicePerformancePromise = runPageSpeedDiagnostics(baseUrl, started + AUDIT_BUDGET_MS);
+  const httpsProbePromise = new URL(baseUrl).protocol === "http:"
+    ? fetchPublic(baseUrl.replace(/^http:/, "https:"), started + 20_000, "HEAD").catch(() => null)
+    : Promise.resolve(null);
+  const state = await prepareCrawl(input, root, started + 15_000, started + 19_000, MAX_CRAWL_PAGES);
+  await advanceAuditCrawl(state, started + 29_000);
+  return assembleAuditReport(state, started + 37_000, devicePerformancePromise, httpsProbePromise);
 }

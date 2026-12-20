@@ -28,6 +28,21 @@ describe("Vercel Express API", () => {
     expect(config.headers.get("cache-control")).toBe("no-store");
     expect(await config.text()).not.toContain("test-secret-not-for-browser");
   });
+  it("does not enable deep audits without a database and rejects unauthenticated workers", async () => {
+    vi.stubEnv("DATABASE_URL", "");
+    vi.stubEnv("AUDIT_WORKER_SECRET", "test-only-worker-secret-at-least-32-characters");
+    const caps = await fetch(`${base}/api/trpc/audit.capabilities`);
+    expect(caps.status).toBe(200);
+    expect((await caps.json()).result.data.json).toEqual({ deepAudit: false, scheduled: false, deepLimit: 100 });
+    const response = await fetch(`${base}/api/audit-worker`);
+    expect(response.status).toBe(401);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const start = await fetch(`${base}/api/trpc/audit.start`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ json: { token: "a".repeat(64), url: "https://example.com" } }),
+    });
+    expect(start.status).toBe(412);
+  });
   it("returns a structured 400 for a private URL using the tRPC HTTP route", async () => {
     const response = await fetch(`${base}/api/trpc/audit.run`, {
       method: "POST",

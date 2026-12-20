@@ -31,14 +31,14 @@ import {
 import { Link } from "wouter";
 import Brand from "@/components/Brand";
 import { trpc } from "@/lib/trpc";
+import { currentReport, saveQuickReport } from "@/lib/auditHistory";
 import type { AuditCategory, AuditCheck, AuditReport as ReportData, AuditStatus, DevicePerformance } from "@shared/audit";
 const CURRENT_AUDIT_REPORT_VERSION = 5;
 
 function readSavedReport(): ReportData | null {
   try {
-    const value = sessionStorage.getItem("auditly:last-report");
-    if (!value) return null;
-    const report = JSON.parse(value) as ReportData;
+    const report = currentReport();
+    if (!report) return null;
     if (!report?.metrics || report.version !== CURRENT_AUDIT_REPORT_VERSION) {
       sessionStorage.removeItem("auditly:last-report");
       return null;
@@ -224,7 +224,7 @@ export default function AuditReport() {
     audit.mutate({ url: report.inputUrl }, {
       onSuccess: updated => {
         setReport(updated);
-        try { sessionStorage.setItem("auditly:last-report", JSON.stringify(updated)); } catch { /* keep the in-memory report */ }
+        void saveQuickReport(updated);
       },
     });
   };
@@ -238,12 +238,12 @@ export default function AuditReport() {
 
   return (
     <div className="report-page">
-      <header className="report-header print-hide"><div className="report-header-inner"><Brand /><div className="report-header-actions"><Link href="/" className="report-back"><ArrowLeft size={15} /> New checkup</Link><button className="outline-button" onClick={() => window.print()}><Printer size={15} /> Print / Save PDF</button></div></div></header>
+      <header className="report-header print-hide"><div className="report-header-inner"><Brand /><div className="report-header-actions"><Link href="/history" className="report-back">History</Link><Link href="/" className="report-back"><ArrowLeft size={15} /> New checkup</Link><button className="outline-button" onClick={() => window.print()}><Printer size={15} /> Print / Save PDF</button></div></div></header>
       <main className="report-container">
         <div className="report-breadcrumb print-hide"><Link href="/">SEO Checkup</Link><span>/</span><span>Audit report</span></div>
         <div className="report-title-row">
           <div><span className="section-kicker">WEBSITE HEALTH REPORT</span><h1>SEO audit <span>overview</span></h1><p className="report-domain"><Globe2 size={15} /><a href={report.finalUrl} target="_blank" rel="noreferrer">{new URL(report.finalUrl).host}</a><span>·</span><span>Scanned {scannedDate}</span></p></div>
-          <div className="report-title-actions print-hide"><button className="outline-button" onClick={runAgain} disabled={audit.isPending}>{audit.isPending ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />} Run again</button><button className="primary-button" onClick={() => window.print()}><FileDown size={15} /> Export report</button></div>
+          <div className="report-title-actions print-hide"><button className="outline-button" onClick={runAgain} disabled={audit.isPending}>{audit.isPending ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />} {report.crawl.crawlLimit > 25 ? "Quick recheck" : "Run again"}</button><button className="primary-button" onClick={() => window.print()}><FileDown size={15} /> Export report</button></div>
         </div>
         {audit.error && <div className="report-error" role="alert">{audit.error.message}</div>}
 

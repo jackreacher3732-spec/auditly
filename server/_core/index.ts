@@ -1,5 +1,6 @@
 import "dotenv/config";
 import express from "express";
+import { auditWorkerHandler } from "../auditJobs";
 import { enforceApiBodyLimit, MAX_API_BODY_BYTES } from "./requestLimits";
 import { createServer } from "http";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
@@ -17,6 +18,7 @@ async function startServer() {
     res.set("Cache-Control", "no-store").type("application/javascript").send(publicPlatformScript());
   });
   registerOAuthRoutes(app);
+  app.get("/api/audit-worker", auditWorkerHandler);
   // tRPC API
   app.use(
     "/api/trpc",

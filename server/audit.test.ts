@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchPublic, isPublicIp, resolvePublicAddress, runWebsiteAudit } from "./audit";
+import { fetchPublic, isPublicIp, resolvePublicAddress, runWebsiteAudit, initializeDeepCrawl, advanceAuditCrawl, crawlFinished, finishDeepCrawl } from "./audit";
 import { deadlineSignal, withSignal } from "./auditBudget";
 
 const mocks = vi.hoisted(() => ({ lookup: vi.fn(), request: vi.fn() }));
@@ -83,5 +83,42 @@ describe("safe, time-bounded audit networking", () => {
     expect(report.crawl.complete).toBe(false);
     expect(report.crawl.pagesSkipped).toBe(16);
     expect(report.crawl.linksChecked).toBe(40);
+  });
+});
+
+describe("resumable deep audit", () => {
+  it("serializes checkpoints, resumes without duplicate pages and exceeds the quick crawl limit", async () => {
+    const links = Array.from({ length: 110 }, (_, i) => `<a href="/deep-${i}">Page ${i}</a>`).join("");
+    serve(url => url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml"
+      ? { status: 404, body: "" }
+      : { body: html(url.pathname === "/" ? links : "") });
+    let state = await initializeDeepCrawl("https://example.com");
+    expect(state.extraPages.length).toBe(0);
+    await advanceAuditCrawl(state, Date.now() + 5_000, 1);
+    expect(state.extraPages.length).toBeGreaterThan(0);
+    expect(crawlFinished(state)).toBe(false);
+    let steps = 0;
+    while (!crawlFinished(state) && steps++ < 50) {
+      state = JSON.parse(JSON.stringify(state));
+      await advanceAuditCrawl(state, Date.now() + 5_000, 2);
+    }
+    expect(crawlFinished(state)).toBe(true);
+    const result = await finishDeepCrawl(state);
+    expect(result.pages.length).toBe(100);
+    expect(new Set(result.pages.map(page => page.url)).size).toBe(100);
+    expect(result.crawl.crawlLimit).toBe(100);
+    expect(result.crawl.complete).toBe(false);
+    expect(result.crawl.pagesSkipped).toBe(11);
+  });
+  it("finishes a small deep crawl without pretending a full 100 pages were scanned", async () => {
+    serve(url => url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml"
+      ? { status: 404, body: "" }
+      : { body: html(url.pathname === "/" ? '<a href="/about">About</a>' : "") });
+    const state = await initializeDeepCrawl("https://example.com");
+    await advanceAuditCrawl(state, Date.now() + 5_000, 1);
+    expect(crawlFinished(state)).toBe(true);
+    const report = await finishDeepCrawl(JSON.parse(JSON.stringify(state)));
+    expect(report.pages.length).toBe(2);
+    expect(report.crawl.complete).toBe(true);
   });
 });

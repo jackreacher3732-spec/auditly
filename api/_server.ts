@@ -1,5 +1,6 @@
 import "dotenv/config";
 import express from "express";
+import { auditWorkerHandler } from "../server/auditJobs";
 import { enforceApiBodyLimit, MAX_API_BODY_BYTES } from "../server/_core/requestLimits";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "../server/_core/oauth";
@@ -20,6 +21,7 @@ app.get("/api/platform/config.js", (_req, res) => {
 });
 
 registerOAuthRoutes(app);
+app.get("/api/audit-worker", auditWorkerHandler);
 
 app.use(
   "/api/trpc",
