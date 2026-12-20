@@ -241,6 +241,27 @@ export default function AuditReport() {
       <header className="report-header print-hide"><div className="report-header-inner"><Brand /><div className="report-header-actions"><Link href="/history" className="report-back">History</Link><Link href="/" className="report-back"><ArrowLeft size={15} /> New checkup</Link><button className="outline-button" onClick={() => window.print()}><Printer size={15} /> Print / Save PDF</button></div></div></header>
       <main className="report-container">
         <div className="report-breadcrumb print-hide"><Link href="/">SEO Checkup</Link><span>/</span><span>Audit report</span></div>
+        <section className="pdf-cover print-only" aria-label="PDF report summary">
+          <div className="pdf-cover-brand"><Brand /><span>FREE SEO SITE AUDIT</span></div>
+          <p className="section-kicker">AUDIT REPORT · {report.grade}</p>
+          <h1>{new URL(report.finalUrl).host}</h1>
+          <p className="pdf-cover-url">{report.finalUrl}</p>
+          <p className="pdf-cover-date">Scanned {scannedDate} · {report.crawl.complete ? "Complete discoverable crawl" : "Partial crawl"} · {report.summary.pagesScanned} pages scanned</p>
+          <div className="pdf-cover-stats">
+            <div><strong>{report.score}<small>/100</small></strong><span>Overall score</span></div>
+            <div><strong>{report.summary.pagesScanned}</strong><span>Pages checked</span></div>
+            <div><strong>{issueCount}</strong><span>Actionable findings</span></div>
+            <div><strong>{report.crawl.brokenLinks}</strong><span>Broken links</span></div>
+          </div>
+          <div className="pdf-cover-priorities">
+            <h2>Recommended first steps</h2>
+            {report.checks.filter(item => item.status === "fail" || item.status === "warning").sort((a, b) => {
+              const order = { critical: 0, high: 1, medium: 2, low: 3 };
+              return order[a.severity] - order[b.severity] || b.affectedPages - a.affectedPages;
+            }).slice(0, 4).map((item, index) => <div className="pdf-priority-item" key={item.id}><span>{String(index + 1).padStart(2, "0")}</span><div><strong>{item.title}</strong><p>{item.recommendation}</p><small>{item.affectedPages} affected page{item.affectedPages === 1 ? "" : "s"} · {item.category}</small></div></div>)}
+            {!report.checks.some(item => item.status === "fail" || item.status === "warning") && <p>No actionable issues were found in the checks this scan could perform.</p>}
+          </div>
+        </section>
         <div className="report-title-row">
           <div><span className="section-kicker">WEBSITE HEALTH REPORT</span><h1>SEO audit <span>overview</span></h1><p className="report-domain"><Globe2 size={15} /><a href={report.finalUrl} target="_blank" rel="noreferrer">{new URL(report.finalUrl).host}</a><span>·</span><span>Scanned {scannedDate}</span></p></div>
           <div className="report-title-actions print-hide"><button className="outline-button" onClick={runAgain} disabled={audit.isPending}>{audit.isPending ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />} {report.crawl.crawlLimit > 25 ? "Quick recheck" : "Run again"}</button><button className="primary-button" onClick={() => window.print()}><FileDown size={15} /> Export report</button></div>
@@ -294,10 +315,27 @@ export default function AuditReport() {
           </div>
         </section>
 
+        <section className="pdf-full-findings print-only" aria-label="Complete check register">
+          <div className="section-row-heading"><div><span className="section-kicker">COMPLETE CHECK REGISTER</span><h2>Every check, evidence &amp; next step</h2><p>Includes passing, warning, failed and not-measured checks.</p></div><span className="finding-total">{report.checks.length} checks</span></div>
+          <div className="pdf-check-list">
+            {report.checks.map(item => {
+              const config = statusConfig[item.status];
+              const urls = item.affectedUrls?.length ? item.affectedUrls : item.exampleUrl ? [item.exampleUrl] : [];
+              return <article className={`pdf-check-row pdf-${item.status}`} key={`pdf-${item.id}`}>
+                <div className="pdf-check-top"><div><span>{item.category}</span><h3>{item.title}</h3></div><strong>{config.label}{item.status === "warning" || item.status === "fail" ? " · " + item.severity : ""}</strong></div>
+                <p>{item.details}</p>
+                {item.evidence && <p className="pdf-check-evidence"><strong>Evidence:</strong> {item.evidence}</p>}
+                <p className="pdf-check-recommendation"><strong>Recommended action:</strong> {item.recommendation}</p>
+                {urls.length > 0 && <p className="pdf-check-urls"><strong>Affected URLs ({urls.length}):</strong> {urls.join(" · ")}</p>}
+              </article>;
+            })}
+          </div>
+        </section>
+
         <section className="crawl-section">
           <div className="section-row-heading"><div><span className="section-kicker">CRAWL SUMMARY</span><h2>Pages in this checkup</h2></div><span className="crawl-count"><FileSearch size={14} /> {report.crawl.internalLinksFound} internal links found</span></div>
-          <div className="crawl-insights"><div><strong>{report.crawl.maxDepth}</strong><span>max crawl depth</span></div><div><strong>{report.crawl.orphanPages}</strong><span>orphan pages</span></div><div><strong>{report.crawl.duplicateTitleGroups}</strong><span>duplicate title groups</span></div><div><strong>{report.crawl.duplicateMetaGroups}</strong><span>duplicate meta groups</span></div><div><strong>{report.crawl.sitemapOnlyUrls}</strong><span>sitemap URLs not crawled</span></div><div><strong>{report.crawl.crawledNotInSitemap}</strong><span>crawled pages not in sitemap</span></div></div>
-          <div className="pages-table-wrap"><table className="pages-table"><thead><tr><th>Page</th><th>HTTP</th><th>Score</th><th>Findings</th><th>Depth</th><th>Inbound</th><th>Response</th><th>Details</th></tr></thead><tbody>{report.pages.map(page => <tr key={page.url}><td><a href={page.url} target="_blank" rel="noreferrer" className="page-title-link"><span>{page.title}</span><small>{page.url}</small></a></td><td><span className={`http-pill ${page.statusCode < 400 ? "http-ok" : "http-bad"}`}>{page.statusCode}</span></td><td><strong style={{ color: scoreColor(page.score) }}>{page.score}</strong></td><td>{page.issues} issue{page.issues === 1 ? "" : "s"}{page.orphan ? <span className="orphan-pill">orphan</span> : null}</td><td>{page.crawlDepth}</td><td>{page.inboundInternalLinks}</td><td>{page.loadMs.toLocaleString()} ms</td><td><button className="page-details-button" onClick={() => setSelectedPageUrl(page.url)} aria-label={`View checks for ${page.title}`}>View checks</button></td></tr>)}</tbody></table></div>
+          <div className="crawl-insights"><div><strong>{report.crawl.maxDepth}</strong><span>max crawl depth</span></div><div><strong>{report.crawl.orphanPages}</strong><span>orphan pages</span></div><div><strong>{report.crawl.duplicateTitleGroups}</strong><span>duplicate title groups</span></div><div><strong>{report.crawl.duplicateMetaGroups}</strong><span>duplicate meta groups</span></div><div><strong>{report.crawl.sitemapOnlyUrls}</strong><span>sitemap URLs not crawled</span></div><div><strong>{report.crawl.crawledNotInSitemap}</strong><span>crawled pages not in sitemap</span></div><div><strong>{report.crawl.brokenLinks}</strong><span>broken links found</span></div><div><strong>{report.crawl.linksChecked}</strong><span>links checked</span></div></div>
+          <div className="pages-table-wrap"><table className="pages-table"><thead><tr><th>Page</th><th>HTTP</th><th>Score</th><th>Findings</th><th>Depth</th><th>Inbound</th><th>Response</th><th className="print-hide">Details</th></tr></thead><tbody>{report.pages.map(page => <tr key={page.url}><td><a href={page.url} target="_blank" rel="noreferrer" className="page-title-link"><span>{page.title}</span><small>{page.url}</small><small className="page-description">{page.metaDescription || "No meta description found"}</small></a></td><td><span className={`http-pill ${page.statusCode < 400 ? "http-ok" : "http-bad"}`}>{page.statusCode}</span></td><td><strong style={{ color: scoreColor(page.score) }}>{page.score}</strong></td><td>{page.issues} issue{page.issues === 1 ? "" : "s"}{page.orphan ? <span className="orphan-pill">orphan</span> : null}</td><td>{page.crawlDepth}</td><td>{page.inboundInternalLinks}</td><td>{page.loadMs.toLocaleString()} ms</td><td className="print-hide"><button className="page-details-button" onClick={() => setSelectedPageUrl(page.url)} aria-label={`View checks for ${page.title}`}>View checks</button></td></tr>)}</tbody></table></div>
           <div className={`crawl-coverage ${report.crawl.complete ? "coverage-complete" : "coverage-capped"}`}><Info size={14} /><span>{report.crawl.complete ? `Complete discoverable crawl finished: ${report.summary.pagesScanned} pages were scanned.` : `This report covers a partial crawl of ${report.summary.pagesScanned} pages (time, fetch or crawl limits); ${report.crawl.pagesSkipped} discovered URL${report.crawl.pagesSkipped === 1 ? " was" : "s were"} not scanned.`} {report.crawl.blockedByRobots ? `${report.crawl.blockedByRobots} URL${report.crawl.blockedByRobots === 1 ? " was" : "s were"} blocked by robots.txt.` : ""} {report.metrics.coreWebVitals.note}</span></div>
           <div className="export-note print-hide"><span><CheckCircle2 size={16} /> Want a shareable copy?</span><button onClick={() => window.print()}>Print or save as PDF <ArrowUpRight size={14} /></button></div>
         </section>
