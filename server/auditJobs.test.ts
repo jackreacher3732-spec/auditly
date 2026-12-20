@@ -23,9 +23,18 @@ describe("persistent workspace security", () => {
   });
   it("keeps the schedule capability disabled until both database and a strong worker secret are configured", () => {
     vi.stubEnv("DATABASE_URL", "");
+    vi.stubEnv("TIDB_HOST", "");
+    vi.stubEnv("TIDB_PORT", "");
+    vi.stubEnv("TIDB_USER", "");
+    vi.stubEnv("TIDB_PASSWORD", "");
+    vi.stubEnv("TIDB_DATABASE", "");
     vi.stubEnv("AUDIT_WORKER_SECRET", "");
     expect(jobCapabilities()).toEqual({ deepAudit: false, scheduled: false, deepLimit: 100 });
-    vi.stubEnv("DATABASE_URL", "mysql://dummy:dummy@localhost/test");
+    vi.stubEnv("TIDB_HOST", "db.example.tidbcloud.com");
+    vi.stubEnv("TIDB_PORT", "4000");
+    vi.stubEnv("TIDB_USER", "auditly");
+    vi.stubEnv("TIDB_PASSWORD", "dummy");
+    vi.stubEnv("TIDB_DATABASE", "auditly");
     vi.stubEnv("AUDIT_WORKER_SECRET", "short");
     expect(jobCapabilities()).toEqual({ deepAudit: true, scheduled: false, deepLimit: 100 });
     vi.stubEnv("AUDIT_WORKER_SECRET", "a".repeat(32));
