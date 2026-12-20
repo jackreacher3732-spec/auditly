@@ -902,3 +902,22 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .pdf-page-metrics { display: flex; flex-wrap: wrap; gap: 3px 12px; padding-top: 5px; border-top: 1px solid #eef0ed; color: #45534c; font-size: 8px; }
   .pdf-page-metrics strong { color: #7c8780; font-weight: 650; }
 }
+
+
+/* Suggested severity-based roadmap in the printable report. */
+.pdf-action-plan { display: none; }
+@media print {
+  .pdf-action-plan { display: block !important; margin: 18px 0 22px; break-inside: avoid; }
+  .pdf-roadmap-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 8px; margin-top: 10px; }
+  .pdf-roadmap-phase { min-width: 0; padding: 9px 10px; border: 1px solid #e4e9e4; border-radius: 8px; background: #fbfcfa; break-inside: avoid; }
+  .pdf-roadmap-heading { display: flex; justify-content: space-between; gap: 5px; padding-bottom: 6px; border-bottom: 1px solid #e8ece7; color: #d9572b; font-size: 8px; font-weight: 800; }
+  .pdf-roadmap-heading strong { color: #78847d; font-weight: 650; }
+  .pdf-roadmap-phase h3 { margin: 7px 0 3px; color: #293631; font-size: 10px; }
+  .pdf-roadmap-description, .pdf-roadmap-empty, .pdf-roadmap-more { margin: 0; color: #78847d; font-size: 7.5px; line-height: 1.4; }
+  .pdf-roadmap-phase ol { display: grid; gap: 6px; margin: 8px 0 0; padding: 0 0 0 16px; }
+  .pdf-roadmap-phase li { padding-left: 1px; color: #d9572b; font-size: 8px; break-inside: avoid; }
+  .pdf-roadmap-phase li strong { display: block; color: #334039; font-size: 8px; line-height: 1.35; }
+  .pdf-roadmap-phase li span { display: block; margin-top: 2px; color: #56635c; font-size: 7.5px; line-height: 1.4; }
+  .pdf-roadmap-phase li small { display: block; margin-top: 2px; color: #87918b; font-size: 7px; }
+  .pdf-roadmap-more { margin-top: 6px; color: #d9572b; }
+}
