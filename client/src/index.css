@@ -888,3 +888,17 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
 .crawl-insights small { display:block; margin-top:4px; color:#8a958e; font-size:8px; line-height:1.4; }
 @media print { .crawl-insights small { font-size:7px; } }
+
+
+/* Keep the printed page inventory readable on narrow PDF pages. */
+.pdf-page-list { display: none; }
+@media print {
+  .pages-table-wrap { display: none !important; }
+  .pdf-page-list { display: grid !important; gap: 7px; margin-top: 12px; }
+  .pdf-page-card { padding: 9px 10px; border: 1px solid #e5eae5; border-radius: 7px; break-inside: avoid; }
+  .pdf-page-card h3 { margin: 0 0 3px; color: #26332f; font-size: 10px; line-height: 1.35; }
+  .pdf-page-card > a { display: block; color: #65736c; font-size: 8px; line-height: 1.4; overflow-wrap: anywhere; text-decoration: none; }
+  .pdf-page-card > p { margin: 3px 0 6px; color: #77827c; font-size: 8px; line-height: 1.4; overflow-wrap: anywhere; }
+  .pdf-page-metrics { display: flex; flex-wrap: wrap; gap: 3px 12px; padding-top: 5px; border-top: 1px solid #eef0ed; color: #45534c; font-size: 8px; }
+  .pdf-page-metrics strong { color: #7c8780; font-weight: 650; }
+}
