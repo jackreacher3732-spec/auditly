@@ -33,7 +33,7 @@ import Brand from "@/components/Brand";
 import { trpc } from "@/lib/trpc";
 import { currentReport, saveQuickReport } from "@/lib/auditHistory";
 import type { AuditCategory, AuditCheck, AuditReport as ReportData, AuditStatus, DevicePerformance } from "@shared/audit";
-const CURRENT_AUDIT_REPORT_VERSION = 5;
+const CURRENT_AUDIT_REPORT_VERSION = 6;
 
 function readSavedReport(): ReportData | null {
   try {
@@ -44,7 +44,7 @@ function readSavedReport(): ReportData | null {
       return null;
     }
     report.pages = (report.pages ?? []).map(page => ({ ...page, metaDescription: page.metaDescription ?? "", checks: page.checks ?? [], crawlDepth: page.crawlDepth ?? 0, inboundInternalLinks: page.inboundInternalLinks ?? 0, orphan: page.orphan ?? false }));
-    report.crawl = { ...(report.crawl ?? {}), pagesDiscovered: report.crawl?.pagesDiscovered ?? report.pages.length, pagesSkipped: report.crawl?.pagesSkipped ?? 0, crawlLimit: report.crawl?.crawlLimit ?? report.pages.length, complete: report.crawl?.complete ?? true, blockedByRobots: report.crawl?.blockedByRobots ?? 0, maxDepth: report.crawl?.maxDepth ?? 0, orphanPages: report.crawl?.orphanPages ?? 0, duplicateTitleGroups: report.crawl?.duplicateTitleGroups ?? 0, duplicateMetaGroups: report.crawl?.duplicateMetaGroups ?? 0, sitemapOnlyUrls: report.crawl?.sitemapOnlyUrls ?? 0, crawledNotInSitemap: report.crawl?.crawledNotInSitemap ?? 0 };
+    report.crawl = { ...(report.crawl ?? {}), pagesDiscovered: report.crawl?.pagesDiscovered ?? report.pages.length, pagesSkipped: report.crawl?.pagesSkipped ?? 0, crawlLimit: report.crawl?.crawlLimit ?? report.pages.length, complete: report.crawl?.complete ?? true, blockedByRobots: report.crawl?.blockedByRobots ?? 0, maxDepth: report.crawl?.maxDepth ?? 0, orphanPages: report.crawl?.orphanPages ?? 0, duplicateTitleGroups: report.crawl?.duplicateTitleGroups ?? 0, duplicateMetaGroups: report.crawl?.duplicateMetaGroups ?? 0, sitemapOnlyUrls: report.crawl?.sitemapOnlyUrls ?? 0, crawledNotInSitemap: report.crawl?.crawledNotInSitemap ?? 0, linkProfile: report.crawl?.linkProfile ?? { internal: 0, externalFollow: 0, externalNofollow: 0 } };
     if (!report.metrics.devicePerformance) {
       const legacyResult = (strategy: "mobile" | "desktop"): DevicePerformance => ({
         strategy,
@@ -235,6 +235,8 @@ export default function AuditReport() {
   const scannedDate = new Date(report.scannedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const categories = Array.from(new Set(report.checks.map(item => item.category)));
   const selectedPage = report.pages.find(page => page.url === selectedPageUrl) ?? null;
+  const linkProfile = report.crawl.linkProfile;
+  const totalProfileLinks = linkProfile.internal + linkProfile.externalFollow + linkProfile.externalNofollow;
   const severityOrder = { critical: 0, high: 1, medium: 2, low: 3 };
   const needsAction = report.checks.filter(item => item.status === "fail" || item.status === "warning");
   const actionPlan = [
@@ -275,7 +277,23 @@ export default function AuditReport() {
               </div>)}
             </div>
           </div>
-                    <div className="pdf-cover-priorities">
+          <div className="pdf-link-health">
+            <div className="pdf-link-heading"><h2>Link profile</h2><span>Across scanned pages</span></div>
+            {totalProfileLinks > 0 ? <>
+              <div className="pdf-link-stacked-bar" role="img" aria-label={`${linkProfile.internal} internal, ${linkProfile.externalFollow} external followed, and ${linkProfile.externalNofollow} external nofollow links found`}>
+                <span style={{ width: `${linkProfile.internal / totalProfileLinks * 100}%`, background: "#3878dc" }} />
+                <span style={{ width: `${linkProfile.externalFollow / totalProfileLinks * 100}%`, background: "#2a9b6d" }} />
+                <span style={{ width: `${linkProfile.externalNofollow / totalProfileLinks * 100}%`, background: "#d95b66" }} />
+              </div>
+              <div className="pdf-link-legend">
+                <span><i className="pdf-link-internal" />Internal <strong>{linkProfile.internal}</strong></span>
+                <span><i className="pdf-link-follow" />External · follow <strong>{linkProfile.externalFollow}</strong></span>
+                <span><i className="pdf-link-nofollow" />External · nofollow <strong>{linkProfile.externalNofollow}</strong></span>
+              </div>
+            </> : <p className="pdf-link-empty">No HTTP/HTTPS links were found in the scanned pages.</p>}
+            <p className="pdf-link-note">Counts come from scanned HTML. “Follow” and “nofollow” reflect link attributes; external destinations are not probed.</p>
+          </div>
+          <div className="pdf-cover-priorities">
             <h2>Recommended first steps</h2>
             {report.checks.filter(item => item.status === "fail" || item.status === "warning").sort((a, b) => {
               const order = { critical: 0, high: 1, medium: 2, low: 3 };
