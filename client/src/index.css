@@ -937,3 +937,23 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .pdf-category-track span { display: block; height: 100%; border-radius: inherit; }
   .pdf-category-item > small { color: #7a8680; font-size: 7px; }
 }
+
+
+/* Scanned link profile summary for the PDF cover. */
+@media print {
+  .pdf-link-health { margin-top: 11px; padding: 8px 9px; border: 1px solid #e6ebe6; border-radius: 8px; background: #fff; break-inside: avoid; }
+  .pdf-link-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .pdf-link-heading h2 { margin: 0; color: #26332f; font-size: 11px; }
+  .pdf-link-heading span { color: #87918b; font-size: 7px; }
+  .pdf-link-stacked-bar { display: flex; height: 7px; margin-top: 7px; overflow: hidden; border-radius: 6px; background: #edf0ed; }
+  .pdf-link-stacked-bar span { display: block; min-width: 0; height: 100%; }
+  .pdf-link-legend { display: flex; flex-wrap: wrap; gap: 5px 14px; margin-top: 6px; }
+  .pdf-link-legend > span { display: inline-flex; align-items: center; gap: 4px; color: #66736d; font-size: 7px; }
+  .pdf-link-legend i { width: 6px; height: 6px; border-radius: 50%; }
+  .pdf-link-legend strong { color: #293631; font-size: 8px; }
+  .pdf-link-internal { background: #3878dc; }
+  .pdf-link-follow { background: #2a9b6d; }
+  .pdf-link-nofollow { background: #d95b66; }
+  .pdf-link-note { margin: 5px 0 0; color: #87918b; font-size: 6.5px; line-height: 1.35; }
+  .pdf-link-empty { margin: 6px 0 0; color: #77847d; font-size: 8px; }
+}
