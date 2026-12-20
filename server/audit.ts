@@ -1039,7 +1039,7 @@ async function assembleAuditReport(state: AuditCrawlState, linkDeadline: number,
   const robotsStatus: AuditStatus = robots.result && robots.result.status >= 200 && robots.result.status < 400
     ? "pass"
     : robotsNotFound ? "info" : "warning";
-  const disallowsAll = /^\\s*user-agent:\\s*\\*\\s*(?:\\r?\\n)(?:(?!\\s*user-agent:)[^\\n]*\\n)*\\s*disallow:\\s*\\/(?:#.*)?$/im.test(robotsText);
+  const disallowsAll = /^\s*user-agent:\s*\*\s*(?:\r?\n)(?:(?!\s*user-agent:)[^\n]*\n)*\s*disallow:\s*\/\s*(?:#.*)?$/im.test(robotsText);
   globalChecks.push(check("robots-txt", "robots.txt availability", "Technical SEO", disallowsAll ? "fail" : robotsStatus, disallowsAll ? "high" : "medium",
     disallowsAll
       ? "robots.txt appears to disallow all crawlers."
