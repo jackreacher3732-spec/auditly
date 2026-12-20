@@ -121,7 +121,9 @@ export default function Home() {
                     <span className="grid h-11 w-11 shrink-0 animate-bounce place-items-center rounded-2xl bg-white text-orange-600 shadow-sm ring-1 ring-orange-100" aria-hidden="true"><Bot size={25} strokeWidth={1.8} /></span>
                     <div className="min-w-0 flex-1">
                       <div className="quick-progress-heading"><span>Scanning pages and preparing your report</span><strong>{quickProgress}%</strong></div>
-                      <progress value={quickProgress} max={100} aria-label={`Estimated scan progress: ${quickProgress}%`} />
+                      <div role="progressbar" aria-label={`Estimated scan progress: ${quickProgress}%`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={quickProgress} className="mt-2 h-2 w-full overflow-hidden rounded-full bg-emerald-100">
+                        <div className="h-full rounded-full bg-gradient-to-r from-orange-500 to-orange-400 transition-[width] duration-300" style={{ width: `${quickProgress}%` }} />
+                      </div>
                     </div>
                   </div>
                   <p>Progress is an estimate; slower websites can take longer to respond.</p>
