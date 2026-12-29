@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import Brand from "@/components/Brand";
+import WebsiteBrandMark from "@/components/WebsiteBrandMark";
 import { trpc } from "@/lib/trpc";
 import { currentReport, saveQuickReport } from "@/lib/auditHistory";
 import type { AuditCategory, AuditCheck, AuditReport as ReportData, AuditStatus, DevicePerformance } from "@shared/audit";
@@ -258,8 +259,10 @@ export default function AuditReport() {
         <section className="pdf-cover print-only" aria-label="PDF report summary">
           <div className="pdf-cover-brand"><Brand /><span>FREE SEO SITE AUDIT</span></div>
           <p className="section-kicker">AUDIT REPORT · {report.grade}</p>
-          <h1>{new URL(report.finalUrl).host}</h1>
-          <p className="pdf-cover-url">{report.finalUrl}</p>
+          <div className="pdf-cover-identity">
+            <WebsiteBrandMark brandImage={report.brandImage} websiteUrl={report.finalUrl} />
+            <div className="pdf-cover-identity-copy"><h1>{new URL(report.finalUrl).host}</h1><p className="pdf-cover-url">{report.finalUrl}</p></div>
+          </div>
           <p className="pdf-cover-date">Scanned {scannedDate} · {report.crawl.complete ? "Complete discoverable crawl" : "Partial crawl"} · {report.summary.pagesScanned} pages scanned</p>
           <div className="pdf-cover-stats">
             <div><strong>{report.score}<small>/100</small></strong><span>Overall score</span></div>
@@ -315,7 +318,7 @@ export default function AuditReport() {
           </div>
         </section>
         <div className="report-title-row">
-          <div><span className="section-kicker">WEBSITE HEALTH REPORT</span><h1>SEO audit <span>overview</span></h1><p className="report-domain"><Globe2 size={15} /><a href={report.finalUrl} target="_blank" rel="noreferrer">{new URL(report.finalUrl).host}</a><span>·</span><span>Scanned {scannedDate}</span></p></div>
+          <div className="report-subject"><WebsiteBrandMark brandImage={report.brandImage} websiteUrl={report.finalUrl} /><div className="report-subject-copy"><span className="section-kicker">WEBSITE HEALTH REPORT</span><h1>SEO audit <span>overview</span></h1><p className="report-domain"><Globe2 size={15} /><a href={report.finalUrl} target="_blank" rel="noreferrer">{new URL(report.finalUrl).host}</a><span>·</span><span>Scanned {scannedDate}</span></p></div></div>
           <div className="report-title-actions print-hide"><button className="outline-button" onClick={runAgain} disabled={audit.isPending}>{audit.isPending ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />} {report.crawl.crawlLimit > 25 ? "Quick recheck" : "Run again"}</button><button className="primary-button" onClick={() => window.print()}><FileDown size={15} /> Export report</button></div>
         </div>
         {audit.error && <div className="report-error" role="alert">{audit.error.message}</div>}

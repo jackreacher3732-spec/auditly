@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchPublic, isPublicIp, resolvePublicAddress, runWebsiteAudit, initializeDeepCrawl, advanceAuditCrawl, crawlFinished, finishDeepCrawl } from "./audit";
 import { deadlineSignal, withSignal } from "./auditBudget";
+import { AUDIT_BRAND_MAX_BYTES } from "../shared/audit";
 
 const mocks = vi.hoisted(() => ({ lookup: vi.fn(), request: vi.fn() }));
 vi.mock("node:dns/promises", () => ({ lookup: mocks.lookup }));
@@ -12,14 +13,14 @@ vi.mock("node:https", () => ({ request: mocks.request }));
 const html = (links = "") =>
   `<!doctype html><html><head><title>Example SEO page for audit</title><meta name="description" content="A public sample website used to regression test a bounded audit and verify accurate coverage."><meta name="viewport" content="width=device-width"></head><body><h1>Example page</h1><p>Website content</p>${links}</body></html>`;
 
-function serve(fn: (url: URL) => { status?: number; body?: string; location?: string; stall?: boolean }) {
+function serve(fn: (url: URL) => { status?: number; body?: string | Buffer; location?: string; stall?: boolean; headers?: Record<string, string> }) {
   mocks.request.mockImplementation((url, options, cb) => {
     const req = new EventEmitter() as EventEmitter & { end: () => void };
     req.end = () => {
       const result = fn(url);
       const res = Object.assign(new PassThrough(), {
         statusCode: result.status ?? 200,
-        headers: { "content-type": "text/html", ...(result.location ? { location: result.location } : {}) },
+        headers: { "content-type": "text/html", ...(result.location ? { location: result.location } : {}), ...(result.headers ?? {}) },
       });
       cb(res);
       if (!result.stall) res.end(result.body ?? html());
@@ -91,6 +92,63 @@ describe("safe, time-bounded audit networking", () => {
       : { body: html(url.pathname === "/" ? links : "") });
     const report = await runWebsiteAudit("https://example.com");
     expect(report.crawl.linkProfile).toEqual({ internal: 1, externalFollow: 1, externalNofollow: 1 });
+  });
+});
+
+
+describe("safe homepage brand retrieval", () => {
+  const logo = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGUlEQVR4nGN8m2PLQApgIkn1qIZRDUNKAwANPwG2GObL1QAAAABJRU5ErkJggg==", "base64");
+  const logoHtml = '<img class="site-logo" alt="Example logo" src="/logo.png"><link rel="icon" href="/icon.png">';
+  const imageHeaders = { "content-type": "image/png" };
+  it("captures a genuine logo only from the root HTML and embeds its validated bytes", async () => {
+    serve(url => url.pathname === "/logo.png" ? { body: logo, headers: imageHeaders } :
+      url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml" ? { status: 404, body: "" } :
+      { body: html(logoHtml + '<a href="/about">About</a>') });
+    const report = await runWebsiteAudit("https://example.com");
+    expect(report.brandImage).toEqual({ kind: "logo", dataUrl: "data:image/png;base64," + logo.toString("base64") });
+    expect(report.summary.pagesScanned).toBe(2);
+    const requests = mocks.request.mock.calls.map(call => call[0] as URL);
+    expect(requests.filter(url => url.pathname === "/logo.png")).toHaveLength(1);
+    expect(requests.some(url => url.pathname === "/icon.png")).toBe(false);
+  });
+  it("revalidates logo redirects and never connects to private targets, then uses a raster favicon", async () => {
+    serve(url => url.pathname === "/logo.png" ? { status: 302, location: "http://127.0.0.1/secret.png" } :
+      url.pathname === "/icon.png" ? { body: logo, headers: imageHeaders } :
+      url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml" ? { status: 404, body: "" } :
+      { body: html(logoHtml) });
+    const report = await runWebsiteAudit("https://example.com");
+    expect(report.brandImage?.kind).toBe("favicon");
+    expect(mocks.request.mock.calls.some(call => (call[0] as URL).hostname === "127.0.0.1")).toBe(false);
+  });
+  it("rejects over-limit, SVG and deceptive image responses without affecting scan results", async () => {
+    serve(url => url.pathname === "/logo.png" ? { body: Buffer.alloc(AUDIT_BRAND_MAX_BYTES + 1), headers: imageHeaders } :
+      url.pathname === "/icon.png" ? { body: "<svg xmlns='http://www.w3.org/2000/svg'/>", headers: { "content-type": "image/svg+xml" } } :
+      url.pathname === "/favicon.ico" ? { body: "<html>not an image</html>", headers: { "content-type": "image/x-icon" } } :
+      url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml" ? { status: 404, body: "" } :
+      { body: html(logoHtml) });
+    const report = await runWebsiteAudit("https://example.com");
+    expect(report.brandImage).toBeNull();
+    expect(report.summary.pagesScanned).toBe(1);
+    expect(report.score).toBeGreaterThan(0);
+  });
+  it("does not prevent an audit when a logo response stalls", async () => {
+    serve(url => url.pathname === "/logo.png" ? { stall: true, headers: imageHeaders } :
+      url.pathname === "/icon.png" ? { body: logo, headers: imageHeaders } :
+      url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml" ? { status: 404, body: "" } :
+      { body: html(logoHtml) });
+    const report = await runWebsiteAudit("https://example.com");
+    expect(report.brandImage?.kind).toBe("favicon");
+    expect(report.summary.pagesScanned).toBe(1);
+  });
+  it("supports serialized deep-audit checkpoints and older checkpoints without brand metadata", async () => {
+    serve(url => url.pathname === "/logo.png" ? { body: logo, headers: imageHeaders } :
+      url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml" ? { status: 404, body: "" } :
+      { body: html(logoHtml) });
+    const state = await initializeDeepCrawl("https://example.com");
+    const snapshot = JSON.parse(JSON.stringify(state));
+    expect((await finishDeepCrawl(snapshot)).brandImage?.kind).toBe("logo");
+    delete snapshot.root.brandCandidates;
+    expect((await finishDeepCrawl(snapshot)).brandImage).toBeNull();
   });
 });
 
