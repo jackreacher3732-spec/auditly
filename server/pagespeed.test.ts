@@ -23,3 +23,17 @@ describe("PageSpeed deadline", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe("optional Lighthouse final capture", () => {
+  it("uses only bounded, validated raster bytes from the existing device response", async () => {
+    vi.stubEnv("PAGESPEED_API_KEY", "test-only");
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGUlEQVR4nGN8m2PLQApgIkn1qIZRDUNKAwANPwG2GObL1QAAAABJRU5ErkJggg==";
+    const mock = vi.fn(async (url: URL) => ({ok:true,json:async()=>({lighthouseResult:{categories:{performance:{score:.75}},audits:{"final-screenshot":{details:{data:url.searchParams.get("strategy")==="MOBILE"?png:"https://tracking.example/screenshot.jpg"}}}}})}));
+    vi.stubGlobal("fetch",mock);
+    const result = await runPageSpeedDiagnostics("https://example.com/visual", Date.now()+1000);
+    expect(mock).toHaveBeenCalledTimes(2);
+    expect(result.mobile.finalScreenshot).toBe(png);
+    expect(result.mobile.score).toBe(75);
+    expect(result.desktop.finalScreenshot).toBeUndefined();
+  });
+});

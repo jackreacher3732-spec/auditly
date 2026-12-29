@@ -1,5 +1,6 @@
 import { deadlineSignal, withSignal } from "./auditBudget";
-import type { DevicePerformance, PerformanceMetric, PerformanceQuality } from "../shared/audit";
+import { safeReportRasterData, type DevicePerformance, type PerformanceMetric, type PerformanceQuality } from "../shared/audit";
+import { validatedRaster } from "./auditBrand";
 
 const PAGE_SPEED_ENDPOINT = "https://www.googleapis.com/pagespeedonline/v5/runPagespeed";
 const PAGE_SPEED_TIMEOUT_MS = 32_000;
@@ -21,7 +22,7 @@ interface PsiAudit {
   title?: string;
   score?: number | null;
   displayValue?: string;
-  details?: { overallSavingsMs?: number };
+  details?: { overallSavingsMs?: number; data?: unknown };
 }
 
 interface PsiResponse {
@@ -84,6 +85,17 @@ function emptyResult(
     analyzedUrl,
     message,
   };
+}
+
+/** A final screenshot is an optional existing Lighthouse response field.
+ * Never request a second run or use a remote image source. */
+function finalScreenshotFrom(response: PsiResponse): string | undefined {
+  const data = safeReportRasterData(response.lighthouseResult?.audits?.["final-screenshot"]?.details?.data);
+  if (!data) return;
+  const [prefix, encoded] = data.split(",");
+  const mime = prefix.slice(5, -7);
+  const body = Buffer.from(encoded, "base64");
+  return validatedRaster(body, mime) === mime ? data : undefined;
 }
 
 function labMetricsFrom(response: PsiResponse): PerformanceMetric[] {
@@ -198,10 +210,12 @@ async function fetchDevice(url: string, strategy: "mobile" | "desktop", deadline
       }
 
       const field = fieldExperienceFrom(payload);
+      const finalScreenshot = finalScreenshotFrom(payload);
       const result: DevicePerformance = {
         strategy,
         status: "available",
         score: Math.round(performanceScore * 100),
+        ...(finalScreenshot ? { finalScreenshot } : {}),
         labMetrics: labMetricsFrom(payload),
         fieldMetrics: fieldMetricsFrom(field.experience),
         fieldSource: field.source,

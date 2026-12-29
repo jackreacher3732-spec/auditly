@@ -31,6 +31,7 @@ import {
 import { Link } from "wouter";
 import Brand from "@/components/Brand";
 import WebsiteBrandMark from "@/components/WebsiteBrandMark";
+import { CoverArtwork, SearchResultPreview, DeviceScoreVisual, DeviceCapture, hasDistinctCoverLogo } from "@/components/ReportVisuals";
 import { trpc } from "@/lib/trpc";
 import { prepareReportPrint } from "@/lib/prepareReportPrint";
 import { toast } from "sonner";
@@ -183,26 +184,26 @@ function FindingCard({ check }: { check: AuditCheck }) {
 
 function DeviceSpeedCard({ device }: { device: DevicePerformance }) {
   const DeviceIcon = device.strategy === "mobile" ? Smartphone : Monitor;
-  const scoreTone = device.score === null ? "" : device.score >= 90 ? "speed-score-good" : device.score >= 50 ? "speed-score-mid" : "speed-score-low";
   const sourceLabel = device.fieldSource === "url" ? "URL-level data" : device.fieldSource === "origin" ? "Origin-level data" : "No field data";
   return (
     <article className={`device-speed-card ${device.status === "available" ? "speed-ready" : "speed-unavailable"}`}>
       <div className="device-speed-card-heading">
         <span className={`device-speed-icon ${device.strategy}`}><DeviceIcon size={18} /></span>
         <div className="device-speed-title"><span className="section-kicker">{device.strategy === "mobile" ? "MOBILE PROFILE" : "DESKTOP PROFILE"}</span><h3>{device.strategy === "mobile" ? "Mobile speed" : "Desktop speed"}</h3></div>
-        {device.score !== null ? <span className={`device-speed-score ${scoreTone}`}><strong>{device.score}</strong><small>/ 100</small></span> : <span className="device-speed-state">{device.status === "not-configured" ? "Setup needed" : "Unavailable"}</span>}
+        <DeviceScoreVisual device={device} />
       </div>
       {device.status === "available" ? <>
         <div className="device-test-url">Lighthouse lab run · {device.analyzedUrl}</div>
+        <DeviceCapture device={device} />
         <div className="device-metric-grid">
-          {device.labMetrics.map(metric => <div className="device-metric" key={metric.label}><span>{metric.label}</span><strong>{metric.value}</strong></div>)}
+          {device.labMetrics.map(metric => <div className="device-metric" key={metric.label}><span>{metric.label}</span><strong>{metric.value}</strong>{metric.quality !== "unknown" && <small className={"metric-quality metric-quality-" + metric.quality}>{metric.quality === "good" ? "Good" : metric.quality === "poor" ? "Poor" : "Needs improvement"}</small>}</div>)}
           {!device.labMetrics.length && <p className="device-muted">The API returned a score but no displayable lab metrics.</p>}
         </div>
         <div className="field-data-panel">
           <div className="field-data-heading"><div><strong>Real-user Core Web Vitals</strong><small>Chrome UX Report · rolling 28-day field data</small></div><span className={`field-source field-${device.fieldSource}`}>{sourceLabel}</span></div>
           {device.fieldSource !== "none" && device.fieldMetrics.length > 0 ? <>
             <div className="device-metric-grid field-metric-grid">
-              {device.fieldMetrics.map(metric => <div className={`device-metric quality-${metric.quality}`} key={metric.label}><span>{metric.label}</span><strong>{metric.value}</strong></div>)}
+              {device.fieldMetrics.map(metric => <div className={`device-metric quality-${metric.quality}`} key={metric.label}><span>{metric.label}</span><strong>{metric.value}</strong>{metric.quality !== "unknown" && <small className={"metric-quality metric-quality-" + metric.quality}>{metric.quality === "good" ? "Good" : metric.quality === "poor" ? "Poor" : "Needs improvement"}</small>}</div>)}
             </div>
             {device.fieldCategory && <div className="field-overall-category">Overall field experience: <strong>{device.fieldCategory}</strong></div>}
           </> : <p className="device-muted">{device.message ?? "Google returned limited field metrics for this URL or origin."}</p>}
@@ -238,7 +239,7 @@ export default function AuditReport() {
     printing.current = true;
     setPreparingPrint(true);
     try {
-      const images = Array.from(document.querySelectorAll<HTMLImageElement>(".report-page .print-only img"));
+      const images = Array.from(document.querySelectorAll<HTMLImageElement>(".report-page .print-only img, .report-page .device-capture img"));
       const missing = await prepareReportPrint(images);
       if (missing) toast.info("Some image previews could not be prepared. The PDF retains the underlying source evidence.");
       // Give the browser a frame to apply fallback styles before its snapshot.
@@ -253,7 +254,7 @@ export default function AuditReport() {
   useEffect(() => {
     const beforePrint = () => {
       if (printing.current) return; // app export already completed its bounded decode gate
-      for (const image of document.querySelectorAll<HTMLImageElement>(".report-page .print-only img")) {
+      for (const image of document.querySelectorAll<HTMLImageElement>(".report-page .print-only img, .report-page .device-capture img")) {
         if (!image.complete || !image.naturalWidth) image.dataset.printUnavailable = "true";
         else delete image.dataset.printUnavailable;
       }
@@ -298,6 +299,7 @@ export default function AuditReport() {
   if (!report) return <div className="report-page"><header className="report-header"><div className="report-header-inner"><Brand /><Link href="/" className="report-back"><ArrowLeft size={15} /> New checkup</Link></div></header><EmptyReport /></div>;
 
   const issueCount = report.summary.failed + report.summary.warnings;
+  const distinctCoverLogo = hasDistinctCoverLogo(report);
   const scannedDate = new Date(report.scannedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const categories = Array.from(new Set(report.checks.map(item => item.category)));
   const selectedPage = report.pages.find(page => page.url === selectedPageUrl) ?? null;
@@ -325,8 +327,9 @@ export default function AuditReport() {
           <div className="pdf-cover-brand"><Brand /><span>FREE SEO SITE AUDIT</span></div>
           <p className="section-kicker">AUDIT REPORT · {report.grade}</p>
           <div className="pdf-cover-identity">
-            <WebsiteBrandMark brandImage={report.brandImage} websiteUrl={report.finalUrl} />
+            {distinctCoverLogo ? <WebsiteBrandMark brandImage={report.brandImage} websiteUrl={report.finalUrl} /> : <CoverArtwork report={report} />}
             <div className="pdf-cover-identity-copy"><h1>{new URL(report.finalUrl).host}</h1><p className="pdf-cover-url">{report.finalUrl}</p></div>
+            {distinctCoverLogo && <CoverArtwork report={report} separateLogo />}
           </div>
           <p className="pdf-cover-date">Scanned {scannedDate} · {report.crawl.complete ? "Complete discoverable crawl" : "Partial crawl"} · {report.summary.pagesScanned} pages scanned</p>
           <div className="pdf-cover-stats">
@@ -417,6 +420,8 @@ export default function AuditReport() {
             </article>)}
           </div>
         </section>
+
+        <SearchResultPreview report={report} />
 
         <section className="findings-section" id="findings">
           <div className="section-row-heading findings-heading"><div><span className="section-kicker">THE DETAILS</span><h2>Audit findings</h2><p>Each result includes a plain-language next step.</p></div><span className="finding-total">{report.checks.length} checks</span></div>
