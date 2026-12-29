@@ -1,0 +1,90 @@
+import { AUDIT_EVIDENCE_IMAGE_MAX_BYTES, AUDIT_EVIDENCE_MAX_SAMPLES, evidenceText, evidenceUrl, type AuditObservation } from "../shared/audit";
+import { validatedRaster } from "./auditBrand";
+
+export type ImageEvidenceCandidate = { sourceUrl: string; srcUrl?: string; text: string };
+type RasterFetcher = (url: string, deadline: number) => Promise<{ status: number; headers: Headers; body: Buffer; truncated: boolean }>;
+
+export function observation(kind: AuditObservation["kind"], source: string, text: string): AuditObservation | null {
+  const sourceUrl = evidenceUrl(source);
+  const clean = evidenceText(text);
+  return sourceUrl && clean ? { kind, sourceUrl, text: clean } : null;
+}
+
+// Tokenize actual attributes instead of matching data-alt or text inside quoted attributes.
+function attributes(tag: string) {
+  const values = new Map<string, string>();
+  for (const match of tag.slice(4, -1).matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    const name = match[1].toLowerCase();
+    if (!values.has(name)) values.set(name, (match[2] ?? match[3] ?? match[4] ?? "").replace(/&amp;/gi, "&"));
+  }
+  return values;
+}
+
+export function findImageEvidence(html: string, page: string): ImageEvidenceCandidate[] {
+  const results: ImageEvidenceCandidate[] = [];
+  let examined = 0;
+  // Exclude markup inside comments/raw text; scan source rather than rendered DOM.
+  const markup = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<(script|style|noscript|template|textarea|title)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, "");
+  for (const match of markup.matchAll(/<img\b[^<>]*>/gi)) {
+    if (++examined > 250) break;
+    const fields = attributes(match[0]);
+    const alt = fields.get("alt");
+    if (alt !== undefined && alt.trim() !== "") continue;
+    const raw = fields.get("src");
+    const display = raw ? evidenceUrl(raw, page) : "";
+    let srcUrl: string | undefined;
+    if (raw && display && raw.length <= 2048) {
+      try {
+        const url = new URL(raw, page);
+        // No signed/auth/tracking query parameters. Numeric common image resize
+        // parameters may be retained for the server fetch, never the report.
+        if ((!url.port || ["80", "443"].includes(url.port)) && !url.username && !url.password &&
+            [...url.searchParams].every(([key, val]) => /^(v|width|height|w|h|quality|q)$/.test(key) && /^\d{1,12}$/.test(val)) &&
+            !/\.svgz?$/i.test(url.pathname)) {
+          url.hash = "";
+          srcUrl = url.href;
+        }
+      } catch { /* text evidence remains available */ }
+    }
+    const sourceUrl = evidenceUrl(page);
+    if (!sourceUrl) continue;
+    const text = `<img${display ? ' src="' + display + '"' : ""}${alt === undefined ? "" : ' alt=""'}> · ${alt === undefined ? "alt attribute absent" : "empty alt attribute; confirm whether decorative"}${display ? " (URL query omitted)" : " (source not shown)"}`;
+    // Prefer distinct examples; avoid image bytes in crawl checkpoints.
+    if (!results.some(item => item.text === evidenceText(text))) {
+      results.push({ sourceUrl, srcUrl, text: evidenceText(text) });
+      results.sort((a, b) => Number(!!b.srcUrl) - Number(!!a.srcUrl));
+      if (results.length > 2) results.pop();
+    }
+    if (results.length === 2 && results.every(item => item.srcUrl)) break;
+  }
+  return results;
+}
+
+export async function collectImageEvidence(candidates: ImageEvidenceCandidate[], fetcher: RasterFetcher, deadline: number): Promise<AuditObservation[]> {
+  const end = Math.min(deadline, Date.now() + 1_800);
+  const chosen = candidates.filter((item, i, all) => all.findIndex(other => other.text === item.text) === i)
+    .sort((a, b) => Number(!!b.srcUrl) - Number(!!a.srcUrl))
+    .slice(0, AUDIT_EVIDENCE_MAX_SAMPLES);
+  // At most 3 requests (no redirects), each 48 KiB, and at most 2 embedded images.
+  // Sequential fetches bound network use; the shared deadline bounds total delay.
+  let images = 0;
+  const result: AuditObservation[] = [];
+  for (const candidate of chosen) {
+    const sample = observation("html", candidate.sourceUrl, candidate.text);
+    if (!sample) continue;
+    if (candidate.srcUrl && images < 2 && Date.now() < end) {
+      try {
+        const response = await fetcher(candidate.srcUrl, Math.min(end, Date.now() + 750));
+        if (response.status === 200 && !response.truncated && response.body.length <= AUDIT_EVIDENCE_IMAGE_MAX_BYTES) {
+          const mime = validatedRaster(response.body, response.headers.get("content-type"));
+          if (mime && mime !== "image/x-icon") {
+            sample.imageDataUrl = "data:" + mime + ";base64," + response.body.toString("base64");
+            images++;
+          }
+        }
+      } catch { /* Optional image unavailable; preserve actual source observation. */ }
+    }
+    result.push(sample);
+  }
+  return result;
+}

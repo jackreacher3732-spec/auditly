@@ -200,3 +200,38 @@ describe("resumable deep audit", () => {
     expect(report.crawl.complete).toBe(true);
   });
 });
+
+describe("scan-backed finding evidence", () => {
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGUlEQVR4nGN8m2PLQApgIkn1qIZRDUNKAwANPwG2GObL1QAAAABJRU5ErkJggg==", "base64");
+  it("attaches only observed issue samples, embeds bounded public imagery, and records HTTP results", async () => {
+    serve(url => {
+      if (url.pathname === "/missing.png") return { body: png, headers: { "content-type": "image/png" } };
+      if (url.pathname === "/broken") return { status: 404, body: "" };
+      if (url.pathname === "/robots.txt") return { status: 503, body: "", headers: { "content-type": "text/plain" } };
+      if (url.pathname === "/sitemap.xml") return { status: 200, body: html() };
+      return { body: html('<img src="/missing.png?v=123"><img src="/safe.png" alt="Description"><a href="/broken?token=secret">Broken link</a>') };
+    });
+    const report = await runWebsiteAudit("https://example.com");
+    const get = (id: string) => report.checks.find(check => check.id === id);
+    expect(get("image-alt")?.observations).toEqual([{ kind: "html", sourceUrl: "https://example.com/", text: '<img src="https://example.com/missing.png"> · alt attribute absent (URL query omitted)', imageDataUrl: "data:image/png;base64," + png.toString("base64") }]);
+    expect(get("broken-internal-links")?.details).not.toContain("secret");
+    expect(get("broken-internal-links")?.observations).toEqual([{kind: "http", text: "Observed HTTP 404", sourceUrl: "https://example.com/broken"}]);
+    expect(get("robots-txt")?.observations?.[0].text).toContain("HTTP 503");
+    expect(get("sitemap")?.observations?.[0].text).toContain("no readable XML sitemap");
+    expect(get("canonical")?.observations?.[0].text).toContain("No rel=canonical");
+    expect(get("meta-description")?.observations).toBeUndefined();
+    expect(mocks.request.mock.calls.some(call => (call[0] as URL).pathname === "/safe.png")).toBe(false);
+    expect(JSON.stringify(report.checks.flatMap(check => check.observations ?? []))).not.toContain("secret");
+  });
+  it("keeps source evidence when image retrieval redirects or has private DNS", async () => {
+    mocks.lookup.mockImplementation(async (hostname: string) => [{ address: hostname === "private.example" ? "10.0.0.1" : "93.184.216.34", family: 4 }]);
+    serve(url => url.pathname === "/redirect.png" ? { status: 302, location: "https://example.com/follow.png" } :
+      url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml" ? { status: 404, body: "" } :
+      { body: html('<img src="/redirect.png"><img src="https://private.example/photo.png" alt="">') });
+    const report = await runWebsiteAudit("https://example.com");
+    const samples = report.checks.find(check => check.id === "image-alt")?.observations;
+    expect(samples).toHaveLength(2);
+    expect(samples?.every(sample => !sample.imageDataUrl)).toBe(true);
+    expect(mocks.request.mock.calls.some(call => ["private.example"].includes((call[0] as URL).hostname) || (call[0] as URL).pathname === "/follow.png")).toBe(false);
+  });
+});

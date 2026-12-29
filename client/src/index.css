@@ -1051,3 +1051,27 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     }
   }
 }
+
+/* Scan-backed samples, never decorative mock screenshots. */
+.report-page .status-fail .signature-story,
+.report-page .status-warning .signature-story { grid-column: 1 / -1; }
+.report-page .observed-evidence { grid-column: 1 / -1; min-width: 0; border: 1px solid #dce5e0; border-radius: 10px; padding: 12px; background: #f8faf9; }
+.report-page .observed-evidence-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; color: #274d40; font-size: 13px; }
+.report-page .observed-evidence-heading span { color: #64736c; font-size: 11px; margin-left: auto; }
+.report-page .observed-sample { display: flex; align-items: flex-start; gap: 12px; margin-top: 9px; border-top: 1px solid #dde5df; padding-top: 9px; }
+.report-page .observed-image { width: 110px; height: 82px; object-fit: contain; border: 1px solid #dce5e0; border-radius: 5px; background: white; flex: 0 0 auto; }
+.report-page .observed-sample-body { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.report-page .observed-kind { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; color: #597065; }
+.report-page .observed-sample code { font-size: 12px; white-space: normal; overflow-wrap: anywhere; color: #213e33; }
+.report-page .observed-sample small, .report-page .observed-note, .report-page .observed-image-unavailable { font-size: 10px; color: #5d6d64; overflow-wrap: anywhere; }
+.report-page .observed-note { display: block; margin-top: 8px; }
+@media (max-width: 500px) { .report-page .observed-image { width: 74px; height: 74px; } }
+@media print {
+  .report-page .observed-evidence { margin: 6px 0; padding: 6px 8px; border-radius: 5px; background: #fff; break-inside: avoid; }
+  .report-page .observed-evidence-heading { font-size: 9px; }
+  .report-page .observed-evidence-heading span, .report-page .observed-kind { font-size: 7.5px; }
+  .report-page .observed-sample { gap: 7px; padding-top: 4px; margin-top: 4px; }
+  .report-page .observed-image { width: 62px; height: 48px; }
+  .report-page .observed-sample code { font-size: 8px; }
+  .report-page .observed-sample small, .report-page .observed-note, .report-page .observed-image-unavailable { font-size: 7.5px; }
+}
