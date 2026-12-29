@@ -6,11 +6,12 @@ import { createGunzip, createInflate, createBrotliDecompress } from "node:zlib";
 import { AUDIT_BUDGET_MS, deadlineSignal, remainingMs, withSignal } from "./auditBudget";
 import { TRPCError } from "@trpc/server";
 import { runPageSpeedDiagnostics } from "./pagespeed";
-import { collectBrandImage, findBrandCandidates, rasterMime, type BrandCandidate } from "./auditBrand";
+import { collectBrandImage, findBrandCandidates, collectSocialPreview, findSocialPreviewCandidates, rasterMime, type BrandCandidate, type SocialPreviewCandidate } from "./auditBrand";
 import { collectImageEvidence, findImageEvidence, observation, type ImageEvidenceCandidate } from "./auditEvidence";
 import { AUDIT_BRAND_MAX_BYTES, AUDIT_EVIDENCE_IMAGE_MAX_BYTES, evidenceUrl } from "../shared/audit";
 import type {
   AuditBrandImage,
+  AuditSocialPreview,
   AuditObservation,
   AuditCategory,
   AuditCheck,
@@ -52,6 +53,7 @@ type PageLinkProfile = { internal: number; externalFollow: number; externalNofol
 type PageResult = {
   page: AuditPage;
   brandCandidates?: BrandCandidate[];
+  socialPreviewCandidates?: SocialPreviewCandidate[];
   imageEvidence?: ImageEvidenceCandidate[];
   linkProfile: PageLinkProfile;
   checks: AuditCheck[];
@@ -370,6 +372,11 @@ export async function fetchPublic(urlText: string, deadline: number, method: "GE
 
 async function fetchBrandRaster(url: string, deadline: number): Promise<PublicResponse> {
   return fetchPublicResponse(url, deadline, "GET", { rasterOnly: true, maxBytes: AUDIT_BRAND_MAX_BYTES, maxRedirects: 2 });
+}
+
+async function fetchSocialRaster(url: string, deadline: number): Promise<PublicResponse> {
+  // No redirect or remote/browser-side fetch, two bounded attempts maximum.
+  return fetchPublicResponse(url, deadline, "GET", { rasterOnly: true, maxBytes: AUDIT_BRAND_MAX_BYTES, maxRedirects: 0 });
 }
 
 function decodeEntities(value: string): string {
@@ -764,8 +771,10 @@ async function analyzePage(url: string, deadline: number, captureBrand = false):
     orphan: false,
   };
   let brandCandidates: BrandCandidate[] | undefined;
+  let socialPreviewCandidates: SocialPreviewCandidate[] | undefined;
   if (captureBrand) {
     try { brandCandidates = findBrandCandidates(html, final); } catch { /* optional homepage metadata */ }
+    try { socialPreviewCandidates = findSocialPreviewCandidates(html, final); } catch { /* optional declared preview */ }
   }
   // Evidence only for checks that actually identified a problem. Preserve scores.
   const observe = (id: string, kind: AuditObservation["kind"], text: string) => {
@@ -782,7 +791,7 @@ async function analyzePage(url: string, deadline: number, captureBrand = false):
   observe("hsts", "http", "Strict-Transport-Security header absent from observed response.");
   observe("server-response", "http", "Observed HTTP " + fetched.status + " · response " + fetched.elapsedMs + " ms");
   const imageEvidence = missingAlt ? findImageEvidence(html, final) : [];
-  return { page, checks: pageChecks, anchors, linkProfile, brandCandidates, imageEvidence, finalUrl: final, truncated: fetched.truncated };
+  return { page, checks: pageChecks, anchors, linkProfile, brandCandidates, socialPreviewCandidates, imageEvidence, finalUrl: final, truncated: fetched.truncated };
 }
 
 function uniqueInternalUrls(values: string[], base: string): string[] {
@@ -1032,7 +1041,7 @@ export async function advanceAuditCrawl(state: AuditCrawlState, crawlDeadline: n
 
 async function assembleAuditReport(state: AuditCrawlState, linkDeadline: number,
   devicePerformancePromise: ReturnType<typeof runPageSpeedDiagnostics>, httpsProbePromise: Promise<FetchResult | null>,
-  brandPromise: Promise<AuditBrandImage | null>): Promise<AuditReport> {
+  brandPromise: Promise<AuditBrandImage | null>, socialPreviewPromise: Promise<AuditSocialPreview | null>): Promise<AuditReport> {
   const { root, robots, sitemap, queue, extraPages, discovered, blockedByRobots } = state;
   const input = new URL(state.inputUrl);
   const baseUrl = root.finalUrl;
@@ -1304,6 +1313,7 @@ return true;
     inputUrl: input.href,
     finalUrl: root.finalUrl,
     brandImage: await brandPromise,
+    socialPreview: await socialPreviewPromise,
     scannedAt: new Date().toISOString(),
     score,
     grade: gradeFor(score),
@@ -1357,7 +1367,8 @@ export async function finishDeepCrawl(state: AuditCrawlState): Promise<AuditRepo
     ? fetchPublic(baseUrl.replace(/^http:/, "https:"), started + 12_000, "HEAD").catch(() => null)
     : Promise.resolve(null);
   const brandPromise = collectBrandImage(state.root.brandCandidates, fetchBrandRaster).catch(() => null);
-  return assembleAuditReport(state, started + 15_000, devicePerformancePromise, httpsProbePromise, brandPromise);
+  const socialPreviewPromise = collectSocialPreview(state.root.socialPreviewCandidates, fetchSocialRaster, state.root.brandCandidates).catch(() => null);
+  return assembleAuditReport(state, started + 15_000, devicePerformancePromise, httpsProbePromise, brandPromise, socialPreviewPromise);
 }
 
 export async function runWebsiteAudit(rawUrl: string): Promise<AuditReport> {
@@ -1370,7 +1381,8 @@ export async function runWebsiteAudit(rawUrl: string): Promise<AuditReport> {
     ? fetchPublic(baseUrl.replace(/^http:/, "https:"), started + 20_000, "HEAD").catch(() => null)
     : Promise.resolve(null);
   const brandPromise = collectBrandImage(root.brandCandidates, fetchBrandRaster).catch(() => null);
+  const socialPreviewPromise = collectSocialPreview(root.socialPreviewCandidates, fetchSocialRaster, root.brandCandidates).catch(() => null);
   const state = await prepareCrawl(input, root, started + 15_000, started + 19_000, MAX_CRAWL_PAGES);
   await advanceAuditCrawl(state, started + 29_000);
-  return assembleAuditReport(state, started + 37_000, devicePerformancePromise, httpsProbePromise, brandPromise);
+  return assembleAuditReport(state, started + 37_000, devicePerformancePromise, httpsProbePromise, brandPromise, socialPreviewPromise);
 }

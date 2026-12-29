@@ -70,3 +70,31 @@ describe("optional audited website branding", () => {
     expect(safeAuditBrandImage(undefined)).toBeNull();
   });
 });
+
+describe("declared social preview capture", () => {
+  it("prefers secure OG over other declared sources, ignores fake and unsafe metadata", async () => {
+    const { findSocialPreviewCandidates, collectSocialPreview } = await import("./auditBrand");
+    const html = '<head><script>const x="<meta property=og:image content=/fake.png>"</script><meta property="og:image" content="http://example.com/og.png"><meta property="og:image:secure_url" content="https://example.com/secure.png?v=123"><meta name="twitter:image" content="/tw.png?secret=token"><meta property="og:image" content="/vector.svg"></head><body><meta property="og:image" content="/body.png"></body>';
+    const candidates = findSocialPreviewCandidates(html, origin);
+    expect(candidates).toEqual([{kind:"open-graph",url:"https://example.com/secure.png?v=123"},{kind:"open-graph",url:"http://example.com/og.png"}]);
+    const fetcher = vi.fn().mockResolvedValue({status:200,headers:new Headers({"content-type":"image/png"}),body:fixturePng,truncated:false});
+    expect(await collectSocialPreview(candidates, fetcher)).toEqual({kind:"open-graph",dataUrl:"data:image/png;base64,"+fixturePng.toString("base64")});
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it("marks the same declared logo artwork family to avoid duplicate cover images", async () => {
+    const { collectSocialPreview } = await import("./auditBrand");
+    const fetcher = vi.fn().mockResolvedValue({status:200,headers:new Headers({"content-type":"image/png"}),body:fixturePng,truncated:false});
+    const logo = [{kind:"logo" as const,url:"https://example.com/logo.png?v=123&width=500"}];
+    const same = await collectSocialPreview([{kind:"open-graph",url:"https://example.com/logo_5f904d5a-042e-423d-84cf-cf7a9dc39097.png?v=456"}],fetcher,logo);
+    expect(same?.sameLogoAsset).toBe(true);
+    const distinct = await collectSocialPreview([{kind:"open-graph",url:"https://example.com/hero.png"}],fetcher,logo);
+    expect(distinct?.sameLogoAsset).toBeUndefined();
+  });
+  it("rejects unknown, remote, SVG, excessive and malformed saved preview data",async () => {
+    const { safeAuditSocialPreview, safeReportRasterData } = await import("../shared/audit");
+    expect(safeAuditSocialPreview({kind:"twitter-card",dataUrl:"https://example.com/photo.png"})).toBeNull();
+    expect(safeAuditSocialPreview({kind:"open-graph",dataUrl:"data:image/svg+xml;base64,AAAA"})).toBeNull();
+    expect(safeReportRasterData("data:image/png;base64,"+"A".repeat(AUDIT_BRAND_MAX_BYTES*2))).toBeNull();
+    expect(safeReportRasterData("data:image/png;base64,ABC")).toBeNull();
+  });
+});

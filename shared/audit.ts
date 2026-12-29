@@ -98,6 +98,7 @@ export interface DevicePerformance {
   strategy: "mobile" | "desktop";
   status: "available" | "not-configured" | "unavailable";
   score: number | null;
+  finalScreenshot?: string;
   labMetrics: PerformanceMetric[];
   fieldMetrics: PerformanceMetric[];
   fieldSource: "url" | "origin" | "none";
@@ -126,11 +127,35 @@ export function safeAuditBrandImage(value: unknown): AuditBrandImage | null {
   return { kind: item.kind, dataUrl: item.dataUrl };
 }
 
+/** Shared bounded raster URI guard for provider/artwork fields. */
+export function safeReportRasterData(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > Math.ceil(AUDIT_BRAND_MAX_BYTES / 3) * 4 + 40) return null;
+  const match = value.match(/^data:image\/(?:png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/);
+  if (!match || match[1].length % 4 !== 0 || match[1].length > Math.ceil(AUDIT_BRAND_MAX_BYTES / 3) * 4) return null;
+  return value;
+}
+
+/** Site-declared social-card artwork, not a captured browser screenshot. */
+export interface AuditSocialPreview {
+  kind: "open-graph" | "twitter-card";
+  dataUrl: string;
+  sameLogoAsset?: boolean;
+}
+
+export function safeAuditSocialPreview(value: unknown): AuditSocialPreview | null {
+  if (!value || typeof value !== "object") return null;
+  const item = value as Partial<AuditSocialPreview>;
+  if (item.kind !== "open-graph" && item.kind !== "twitter-card") return null;
+  const dataUrl = safeReportRasterData(item.dataUrl);
+  return dataUrl ? { kind: item.kind, dataUrl, ...(item.sameLogoAsset === true ? { sameLogoAsset: true } : {}) } : null;
+}
+
 export interface AuditReport {
   version: number;
   inputUrl: string;
   finalUrl: string;
   brandImage?: AuditBrandImage | null;
+  socialPreview?: AuditSocialPreview | null;
   scannedAt: string;
   score: number;
   grade: string;

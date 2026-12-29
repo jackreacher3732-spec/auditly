@@ -1,4 +1,4 @@
-import { AUDIT_BRAND_MAX_BYTES, type AuditBrandImage } from "../shared/audit";
+import { AUDIT_BRAND_MAX_BYTES, type AuditBrandImage, type AuditSocialPreview } from "../shared/audit";
 
 export type BrandCandidate = { url: string; kind: AuditBrandImage["kind"] };
 
@@ -224,6 +224,60 @@ export async function collectBrandImage(candidates: BrandCandidate[] | undefined
       const mime = validatedRaster(response.body, response.headers.get("content-type"));
       if (mime) return { kind: candidate.kind, dataUrl: "data:" + mime + ";base64," + response.body.toString("base64") };
     } catch { /* Optional branding never blocks an audit. */ }
+  }
+  return null;
+}
+
+export type SocialPreviewCandidate = { url: string; kind: AuditSocialPreview["kind"] };
+
+/** Only explicit public social metadata from the actual document head. */
+export function findSocialPreviewCandidates(html: string, pageUrl: string): SocialPreviewCandidate[] {
+  const head = html.match(/<head\b[^<>]*>([\s\S]*?)<\/head\s*>/i)?.[1] ?? "";
+  const markup = head.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<(script|style|noscript|template)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, "");
+  const candidates: { priority: number; item: SocialPreviewCandidate }[] = [];
+  let examined = 0;
+  for (const match of markup.matchAll(/<meta\b[^<>]*>/gi)) {
+    if (++examined > 200) break;
+    const tag = match[0];
+    const name = (attribute(tag, "property") ?? attribute(tag, "name") ?? "").toLowerCase();
+    const priority = name === "og:image:secure_url" ? 0 : name === "og:image" || name === "og:image:url" ? 1 :
+      name === "twitter:image" || name === "twitter:image:src" ? 2 : -1;
+    if (priority === -1) continue;
+    const url = candidateUrl(attribute(tag, "content"), pageUrl);
+    if (!url) continue;
+    const parsed = new URL(url);
+    // Never request signed, arbitrary tracking, or authentication query values.
+    if ((priority === 0 && parsed.protocol !== "https:") || /\.svgz?$/i.test(parsed.pathname) ||
+        ![...parsed.searchParams].every(([key, val]) => /^(v|width|height|w|h|quality|q)$/.test(key) && /^\d{1,12}$/.test(val))) continue;
+    candidates.push({ priority, item: { url, kind: priority === 2 ? "twitter-card" : "open-graph" } });
+  }
+  const ordered = candidates.sort((a, b) => a.priority - b.priority).map(item => item.item);
+  return ordered.filter((item, i) => ordered.findIndex(other => other.url === item.url) === i).slice(0, 2);
+}
+
+function assetFamily(raw: string): string {
+  try {
+    const url = new URL(raw);
+    // Common CDN duplicate-upload UUID suffix; never used to request another
+    // URL. Only a display hint so the same declared artwork is not printed twice.
+    return url.origin + url.pathname.replace(/_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?=\.[a-z0-9]+$)/i, "");
+  } catch { return ""; }
+}
+
+export async function collectSocialPreview(candidates: SocialPreviewCandidate[] | undefined, fetcher: RasterFetcher, brandCandidates?: BrandCandidate[]): Promise<AuditSocialPreview | null> {
+  const deadline = Date.now() + 2_000;
+  for (const candidate of (candidates ?? []).slice(0, 2)) {
+    if (Date.now() >= deadline) break;
+    try {
+      const response = await fetcher(candidate.url, Math.min(deadline, Date.now() + 1_200));
+      if (response.status !== 200 || response.truncated) continue;
+      const mime = validatedRaster(response.body, response.headers.get("content-type"));
+      if (mime && mime !== "image/x-icon") {
+        const family = assetFamily(candidate.url);
+        const sameLogoAsset = !!family && (brandCandidates ?? []).some(brand => brand.kind === "logo" && assetFamily(brand.url) === family);
+        return { kind: candidate.kind, dataUrl: "data:" + mime + ";base64," + response.body.toString("base64"), ...(sameLogoAsset ? { sameLogoAsset: true } : {}) };
+      }
+    } catch { /* Optional preview must not delay or fail the actual audit. */ }
   }
   return null;
 }

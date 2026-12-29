@@ -235,3 +235,24 @@ describe("scan-backed finding evidence", () => {
     expect(mocks.request.mock.calls.some(call => ["private.example"].includes((call[0] as URL).hostname) || (call[0] as URL).pathname === "/follow.png")).toBe(false);
   });
 });
+
+describe("site-declared social preview in actual audit output", () => {
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGUlEQVR4nGN8m2PLQApgIkn1qIZRDUNKAwANPwG2GObL1QAAAABJRU5ErkJggg==", "base64");
+  it("captures a genuine public OG image safely, independent of existing audit scores", async () => {
+    serve(url => url.pathname === "/preview.png" ? {body: png,headers:{"content-type":"image/png"}} :
+      ["/robots.txt","/sitemap.xml"].includes(url.pathname) ? {status:404,body:""} :
+      {body: html().replace("</head>",'<meta property="og:image:secure_url" content="https://example.com/preview.png?v=123"></head>')});
+    const report = await runWebsiteAudit("https://example.com");
+    expect(report.socialPreview).toEqual({kind:"open-graph",dataUrl:"data:image/png;base64,"+png.toString("base64")});
+    expect(mocks.request.mock.calls.filter(call=>(call[0] as URL).pathname==="/preview.png")).toHaveLength(1);
+    expect(report.summary.pagesScanned).toBe(1);
+    // Compare against the same HTML with the optional image unavailable.
+    serve(url => url.pathname === "/preview.png" ? {status:302,location:"http://127.0.0.1/secret"} :
+      ["/robots.txt","/sitemap.xml"].includes(url.pathname) ? {status:404,body:""} :
+      {body: html().replace("</head>",'<meta property="og:image:secure_url" content="https://example.com/preview.png?v=123"></head>')});
+    const unavailable = await runWebsiteAudit("https://example.com");
+    expect(unavailable.socialPreview).toBeNull();
+    expect(unavailable.score).toBe(report.score);
+    expect(mocks.request.mock.calls.some(call=>(call[0] as URL).hostname==="127.0.0.1")).toBe(false);
+  });
+});
