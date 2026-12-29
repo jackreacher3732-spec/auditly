@@ -1030,3 +1030,24 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .pdf-cover-identity .website-brand-caption { margin-top: 3px; font-size: 7px; }
   .pdf-cover-identity .website-brand-initials { font-size: 19px; }
 }
+
+
+/* Chrome's print-dialog URL/date/title headers are browser-generated, not
+   report DOM. A zero-margin page leaves no room for them. Clone the report's
+   own 11 mm padding at each fragment so every A4 page retains safe whitespace.
+   Browsers without cloned decoration support keep the normal @page margins
+   above; in those browsers the user can disable Headers and footers in print. */
+@media print {
+  @supports (box-decoration-break: clone) or (-webkit-box-decoration-break: clone) {
+    @page { size: A4 portrait; margin: 0; }
+    .report-page .report-container {
+      box-sizing: border-box;
+      width: 100%;
+      max-width: none;
+      margin: 0;
+      padding: 11mm;
+      box-decoration-break: clone;
+      -webkit-box-decoration-break: clone;
+    }
+  }
+}
