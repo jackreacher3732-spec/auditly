@@ -84,6 +84,14 @@ describe("safe, time-bounded audit networking", () => {
     expect(report.crawl.pagesSkipped).toBe(16);
     expect(report.crawl.linksChecked).toBe(40);
   });
+  it("summarizes internal, followed external and nofollow links from crawled HTML", async () => {
+    const links = '<a href="/about">Internal</a><a href="https://outside.example/follow">Follow</a><a href="https://outside.example/nofollow" rel="ugc nofollow">No follow</a><a href="mailto:hello@example.com">Email</a>';
+    serve(url => url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml"
+      ? { status: 404, body: "" }
+      : { body: html(url.pathname === "/" ? links : "") });
+    const report = await runWebsiteAudit("https://example.com");
+    expect(report.crawl.linkProfile).toEqual({ internal: 1, externalFollow: 1, externalNofollow: 1 });
+  });
 });
 
 describe("resumable deep audit", () => {
@@ -109,6 +117,18 @@ describe("resumable deep audit", () => {
     expect(result.crawl.crawlLimit).toBe(100);
     expect(result.crawl.complete).toBe(false);
     expect(result.crawl.pagesSkipped).toBe(11);
+  });
+  it("marks link profile unavailable for a pre-v6 deep crawl checkpoint", async () => {
+    serve(url => url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml"
+      ? { status: 404, body: "" }
+      : { body: html(url.pathname === "/" ? '<a href="/about">About</a>' : "") });
+    const state = await initializeDeepCrawl("https://example.com");
+    const legacy = JSON.parse(JSON.stringify(state));
+    delete legacy.root.linkProfile;
+    await advanceAuditCrawl(legacy, Date.now() + 5_000, 1);
+    const report = await finishDeepCrawl(legacy);
+    expect(report.crawl.linkProfile).toBeNull();
+    expect(report.pages.length).toBe(2);
   });
   it("finishes a small deep crawl without pretending a full 100 pages were scanned", async () => {
     serve(url => url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml"
