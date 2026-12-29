@@ -12,6 +12,13 @@ describe("evidence extraction and limits", () => {
     expect(candidates[1].text).toContain("confirm whether decorative");
     expect(candidates[0].sourceUrl).toBe("https://example.com/catalog");
   });
+  it("prefers a declared small responsive variant of the same asset, never inventing a resize URL", () => {
+    const [sample] = findImageEvidence('<img alt="" src="/photo.png?v=12&amp;width=3840" srcset="/different.png?width=64 64w, /photo.png?v=12&amp;width=1024 1024w, /photo.png?v=12&amp;width=240 240w, /photo.png?v=12&amp;width=352 352w">', base);
+    expect(sample.srcUrl).toBe("https://example.com/photo.png?v=12&width=240");
+    expect(sample.text).not.toContain("width=");
+    const [signed] = findImageEvidence('<img src="/photo.png?token=secret" srcset="/photo.png?width=240 240w">', base);
+    expect(signed.srcUrl).toBeUndefined();
+  });
   it("never fetches credentialed, tracking, signed or SVG URLs", () => {
     for (const url of ["/image.png?token=secret", "https://user:password@example.com/image.png", "/image.svg", "javascript:alert(1)"]) {
       const [item] = findImageEvidence('<img src="' + url + '">', base);

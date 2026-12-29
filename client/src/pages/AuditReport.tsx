@@ -116,7 +116,7 @@ function ObservedEvidence({ check }: { check: AuditCheck }) {
         <small>{sample.sourceUrl}</small>
       </div>
     </div>)}
-    <small className="observed-note">{check.id === "image-alt" ? "Images are captured public assets, not screenshots. Empty alt text may be correct for decorative images." : "URL query strings and fragments are omitted."}</small>
+    <small className="observed-note">{check.id === "image-alt" ? "Images are captured public assets (declared responsive variants where available), not screenshots. Empty alt text may be correct for decorative images." : "URL query strings and fragments are omitted."}</small>
   </div>;
 }
 

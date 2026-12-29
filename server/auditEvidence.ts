@@ -20,6 +20,32 @@ function attributes(tag: string) {
   return values;
 }
 
+function fetchableImageUrl(raw: string, base: string): URL | undefined {
+  if (!raw || raw.length > 2048 || !evidenceUrl(raw, base)) return;
+  try {
+    const url = new URL(raw, base);
+    if ((url.port && !["80", "443"].includes(url.port)) || url.username || url.password ||
+        ![...url.searchParams].every(([key, val]) => /^(v|width|height|w|h|quality|q)$/.test(key) && /^\d{1,12}$/.test(val)) ||
+        /\.svgz?$/i.test(url.pathname)) return;
+    url.hash = "";
+    return url;
+  } catch { return; }
+}
+
+function declaredSmallVariant(value: string, source: URL, page: string): URL | undefined {
+  // Only select an actual declared responsive URL of the same asset. Never
+  // synthesize resize parameters or fetch a different path/origin.
+  const candidates = value.split(",").slice(0, 20).flatMap(entry => {
+    const match = entry.trim().match(/^(\S+)\s+(\d{1,4})w$/);
+    if (!match) return [];
+    const width = Number(match[2]);
+    const url = fetchableImageUrl(match[1], page);
+    return url && width >= 64 && width <= 512 && url.origin === source.origin && url.pathname === source.pathname
+      ? [{ url, width }] : [];
+  });
+  return candidates.sort((a, b) => a.width - b.width)[0]?.url;
+}
+
 export function findImageEvidence(html: string, page: string): ImageEvidenceCandidate[] {
   const results: ImageEvidenceCandidate[] = [];
   let examined = 0;
@@ -32,20 +58,11 @@ export function findImageEvidence(html: string, page: string): ImageEvidenceCand
     if (alt !== undefined && alt.trim() !== "") continue;
     const raw = fields.get("src");
     const display = raw ? evidenceUrl(raw, page) : "";
-    let srcUrl: string | undefined;
-    if (raw && display && raw.length <= 2048) {
-      try {
-        const url = new URL(raw, page);
-        // No signed/auth/tracking query parameters. Numeric common image resize
-        // parameters may be retained for the server fetch, never the report.
-        if ((!url.port || ["80", "443"].includes(url.port)) && !url.username && !url.password &&
-            [...url.searchParams].every(([key, val]) => /^(v|width|height|w|h|quality|q)$/.test(key) && /^\d{1,12}$/.test(val)) &&
-            !/\.svgz?$/i.test(url.pathname)) {
-          url.hash = "";
-          srcUrl = url.href;
-        }
-      } catch { /* text evidence remains available */ }
-    }
+    const src = raw ? fetchableImageUrl(raw, page) : undefined;
+    // Numeric allowlisted image query parameters are only used in the bounded
+    // server fetch; query strings never enter the visible report evidence.
+    const variant = src && fields.get("srcset") ? declaredSmallVariant(fields.get("srcset")!, src, page) : undefined;
+    const srcUrl = (variant ?? src)?.href;
     const sourceUrl = evidenceUrl(page);
     if (!sourceUrl) continue;
     const text = `<img${display ? ' src="' + display + '"' : ""}${alt === undefined ? "" : ' alt=""'}> · ${alt === undefined ? "alt attribute absent" : "empty alt attribute; confirm whether decorative"}${display ? " (URL query omitted)" : " (source not shown)"}`;
