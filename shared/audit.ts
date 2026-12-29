@@ -65,10 +65,30 @@ export interface DevicePerformance {
   message: string | null;
 }
 
+/** A bounded, self-contained raster captured from public website metadata. */
+export const AUDIT_BRAND_MAX_BYTES = 96 * 1024;
+export interface AuditBrandImage {
+  kind: "logo" | "favicon";
+  dataUrl: string;
+}
+
+// Saved reports are untrusted input too. The viewer must never load remote
+// brand URLs, HTML or SVG from a legacy/storage-modified report.
+export function safeAuditBrandImage(value: unknown): AuditBrandImage | null {
+  if (!value || typeof value !== "object") return null;
+  const item = value as { kind?: unknown; dataUrl?: unknown };
+  if (item.kind !== "logo" && item.kind !== "favicon") return null;
+  if (typeof item.dataUrl !== "string" || item.dataUrl.length > Math.ceil(AUDIT_BRAND_MAX_BYTES / 3) * 4 + 40) return null;
+  const match = item.dataUrl.match(/^data:image\/(?:png|jpeg|webp|x-icon);base64,([A-Za-z0-9+/]+={0,2})$/);
+  if (!match || match[1].length % 4 !== 0 || match[1].length > Math.ceil(AUDIT_BRAND_MAX_BYTES / 3) * 4) return null;
+  return { kind: item.kind, dataUrl: item.dataUrl };
+}
+
 export interface AuditReport {
   version: number;
   inputUrl: string;
   finalUrl: string;
+  brandImage?: AuditBrandImage | null;
   scannedAt: string;
   score: number;
   grade: string;

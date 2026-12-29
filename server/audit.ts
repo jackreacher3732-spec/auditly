@@ -6,7 +6,10 @@ import { createGunzip, createInflate, createBrotliDecompress } from "node:zlib";
 import { AUDIT_BUDGET_MS, deadlineSignal, remainingMs, withSignal } from "./auditBudget";
 import { TRPCError } from "@trpc/server";
 import { runPageSpeedDiagnostics } from "./pagespeed";
+import { collectBrandImage, findBrandCandidates, rasterMime, type BrandCandidate } from "./auditBrand";
+import { AUDIT_BRAND_MAX_BYTES } from "../shared/audit";
 import type {
+  AuditBrandImage,
   AuditCategory,
   AuditCheck,
   AuditPage,
@@ -46,6 +49,7 @@ type PageLinkProfile = { internal: number; externalFollow: number; externalNofol
 
 type PageResult = {
   page: AuditPage;
+  brandCandidates?: BrandCandidate[];
   linkProfile: PageLinkProfile;
   checks: AuditCheck[];
   anchors: string[];
@@ -234,11 +238,15 @@ export async function resolvePublicAddress(url: URL, signal: AbortSignal): Promi
 
 // Use the exact validated DNS address for the socket, rather than resolving twice.
 // The original hostname remains in the Host header and TLS certificate/SNI check.
+type PublicRequestOptions = { maxBytes?: number; rasterOnly?: boolean; maxRedirects?: number };
+type PublicResponse = { status: number; headers: Headers; body: Buffer; bytes: number; truncated: boolean };
+
 async function requestPublic(
   url: URL,
   method: "GET" | "HEAD",
   signal: AbortSignal,
-): Promise<{ status: number; headers: Headers; text: string; bytes: number; truncated: boolean }> {
+  options: PublicRequestOptions = {},
+): Promise<PublicResponse> {
   const { address, family } = await resolvePublicAddress(url, signal);
   return new Promise((resolve, reject) => {
     const request = url.protocol === "https:" ? httpsRequest : httpRequest;
@@ -253,7 +261,7 @@ async function requestPublic(
       },
       headers: {
         "user-agent": USER_AGENT,
-        accept: "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5",
+        accept: options.rasterOnly ? "image/png,image/jpeg,image/webp,image/x-icon,image/vnd.microsoft.icon" : "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5",
         "accept-encoding": "identity",
       },
     }, res => {
@@ -264,7 +272,7 @@ async function requestPublic(
       }
       const status = res.statusCode ?? 0;
       const finish = (chunks: Buffer[], bytes: number, truncated: boolean) => {
-        resolve({ status, headers, text: Buffer.concat(chunks, bytes).toString("utf8"), bytes, truncated });
+        resolve({ status, headers, body: Buffer.concat(chunks, bytes), bytes, truncated });
       };
       res.on("error", reject);
       if (method === "HEAD" || ([301, 302, 303, 307, 308].includes(status) && headers.has("location"))) {
@@ -272,8 +280,19 @@ async function requestPublic(
         res.destroy();
         return;
       }
-      // Some servers compress despite requesting identity. Limit decoded bytes too.
+      const maxBytes = options.maxBytes ?? MAX_RESPONSE_BYTES;
       const encoding = headers.get("content-encoding")?.toLowerCase();
+      if (options.rasterOnly) {
+        // Reject unsupported or encoded images before consuming their body.
+        // Image retrieval shares this same DNS-pinned, bounded request path.
+        const length = Number(headers.get("content-length"));
+        if (status !== 200 || !rasterMime(headers.get("content-type")) || (encoding && encoding !== "identity") || length > maxBytes) {
+          finish([], 0, true);
+          res.destroy();
+          return;
+        }
+      }
+      // Some HTML servers compress despite requesting identity. Limit decoded bytes too.
       const decoder = encoding === "gzip" ? createGunzip() : encoding === "deflate" ? createInflate() : encoding === "br" ? createBrotliDecompress() : null;
       if (encoding && encoding !== "identity" && !decoder) {
         reject(new Error("Unsupported response encoding."));
@@ -285,7 +304,7 @@ async function requestPublic(
       let bytes = 0;
       body.on("error", error => { reject(error); res.destroy(); });
       body.on("data", (chunk: Buffer) => {
-        const remaining = MAX_RESPONSE_BYTES - bytes;
+        const remaining = maxBytes - bytes;
         if (chunk.length > remaining) {
           chunks.push(chunk.subarray(0, remaining));
           bytes += remaining;
@@ -313,33 +332,41 @@ async function requestPublic(
   });
 }
 
-export async function fetchPublic(urlText: string, deadline: number, method: "GET" | "HEAD" = "GET"): Promise<FetchResult> {
+async function fetchPublicResponse(urlText: string, deadline: number, method: "GET" | "HEAD", options: PublicRequestOptions = {}): Promise<PublicResponse & { finalUrl: string; redirects: string[]; elapsedMs: number }> {
   let current: URL;
   try { current = new URL(urlText); } catch { throw new Error("An invalid link was found during the crawl."); }
   const redirects: string[] = [];
   const startedAt = Date.now();
   // One deadline covers DNS, connection, all redirects, AND the complete body.
   const signal = deadlineSignal(deadline);
-  for (let hop = 0; hop <= 5; hop += 1) {
+  const maxRedirects = options.maxRedirects ?? 5;
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
     signal.throwIfAborted();
     if (current.href.length > 2048) throw new Error("Destination URL is too long.");
-    const response = await requestPublic(current, method, signal);
+    const response = await requestPublic(current, method, signal, options);
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location");
       if (location) {
-        if (hop >= 5) throw new Error("This website has too many redirects to audit safely.");
+        if (hop >= maxRedirects) throw new Error("This website has too many redirects to audit safely.");
         current = new URL(location, current);
         redirects.push(current.href);
         continue;
       }
     }
     return {
-      status: response.status, headers: response.headers, body: response.text,
-      finalUrl: current.href, redirects, elapsedMs: Date.now() - startedAt,
-      bytes: response.bytes, truncated: response.truncated,
+      ...response, finalUrl: current.href, redirects, elapsedMs: Date.now() - startedAt,
     };
   }
   throw new Error("This website has too many redirects to audit safely.");
+}
+
+export async function fetchPublic(urlText: string, deadline: number, method: "GET" | "HEAD" = "GET"): Promise<FetchResult> {
+  const response = await fetchPublicResponse(urlText, deadline, method);
+  return { ...response, body: response.body.toString("utf8") };
+}
+
+async function fetchBrandRaster(url: string, deadline: number): Promise<PublicResponse> {
+  return fetchPublicResponse(url, deadline, "GET", { rasterOnly: true, maxBytes: AUDIT_BRAND_MAX_BYTES, maxRedirects: 2 });
 }
 
 function decodeEntities(value: string): string {
@@ -463,7 +490,7 @@ function scoreChecks(items: AuditCheck[]): number {
   return Math.max(0, Math.round(((max - lost) / max) * 100));
 }
 
-async function analyzePage(url: string, deadline: number): Promise<PageResult> {
+async function analyzePage(url: string, deadline: number, captureBrand = false): Promise<PageResult> {
   const fetched = await fetchPublic(url, deadline);
   const html = fetched.body;
   const final = fetched.finalUrl;
@@ -733,7 +760,11 @@ async function analyzePage(url: string, deadline: number): Promise<PageResult> {
     inboundInternalLinks: 0,
     orphan: false,
   };
-  return { page, checks: pageChecks, anchors, linkProfile, finalUrl: final, truncated: fetched.truncated };
+  let brandCandidates: BrandCandidate[] | undefined;
+  if (captureBrand) {
+    try { brandCandidates = findBrandCandidates(html, final); } catch { /* optional homepage metadata */ }
+  }
+  return { page, checks: pageChecks, anchors, linkProfile, brandCandidates, finalUrl: final, truncated: fetched.truncated };
 }
 
 function uniqueInternalUrls(values: string[], base: string): string[] {
@@ -877,7 +908,7 @@ export interface AuditCrawlState {
 
 async function loadRoot(input: URL, deadline: number): Promise<PageResult> {
   let root: PageResult;
-  try { root = await analyzePage(input.href, deadline); }
+  try { root = await analyzePage(input.href, deadline, true); }
   catch (error) {
     throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error && /private|reserved|not permitted|not HTTP|not be resolved/i.test(error.message) ? error.message : "The website could not be reached or did not respond in time. Check the URL and try again." });
   }
@@ -978,7 +1009,8 @@ export async function advanceAuditCrawl(state: AuditCrawlState, crawlDeadline: n
 }
 
 async function assembleAuditReport(state: AuditCrawlState, linkDeadline: number,
-  devicePerformancePromise: ReturnType<typeof runPageSpeedDiagnostics>, httpsProbePromise: Promise<FetchResult | null>): Promise<AuditReport> {
+  devicePerformancePromise: ReturnType<typeof runPageSpeedDiagnostics>, httpsProbePromise: Promise<FetchResult | null>,
+  brandPromise: Promise<AuditBrandImage | null>): Promise<AuditReport> {
   const { root, robots, sitemap, queue, extraPages, discovered, blockedByRobots } = state;
   const input = new URL(state.inputUrl);
   const baseUrl = root.finalUrl;
@@ -1233,6 +1265,7 @@ return true;
     version: AUDIT_REPORT_VERSION,
     inputUrl: input.href,
     finalUrl: root.finalUrl,
+    brandImage: await brandPromise,
     scannedAt: new Date().toISOString(),
     score,
     grade: gradeFor(score),
@@ -1285,7 +1318,8 @@ export async function finishDeepCrawl(state: AuditCrawlState): Promise<AuditRepo
   const httpsProbePromise = new URL(baseUrl).protocol === "http:"
     ? fetchPublic(baseUrl.replace(/^http:/, "https:"), started + 12_000, "HEAD").catch(() => null)
     : Promise.resolve(null);
-  return assembleAuditReport(state, started + 15_000, devicePerformancePromise, httpsProbePromise);
+  const brandPromise = collectBrandImage(state.root.brandCandidates, fetchBrandRaster).catch(() => null);
+  return assembleAuditReport(state, started + 15_000, devicePerformancePromise, httpsProbePromise, brandPromise);
 }
 
 export async function runWebsiteAudit(rawUrl: string): Promise<AuditReport> {
@@ -1297,7 +1331,8 @@ export async function runWebsiteAudit(rawUrl: string): Promise<AuditReport> {
   const httpsProbePromise = new URL(baseUrl).protocol === "http:"
     ? fetchPublic(baseUrl.replace(/^http:/, "https:"), started + 20_000, "HEAD").catch(() => null)
     : Promise.resolve(null);
+  const brandPromise = collectBrandImage(root.brandCandidates, fetchBrandRaster).catch(() => null);
   const state = await prepareCrawl(input, root, started + 15_000, started + 19_000, MAX_CRAWL_PAGES);
   await advanceAuditCrawl(state, started + 29_000);
-  return assembleAuditReport(state, started + 37_000, devicePerformancePromise, httpsProbePromise);
+  return assembleAuditReport(state, started + 37_000, devicePerformancePromise, httpsProbePromise, brandPromise);
 }
