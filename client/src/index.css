@@ -1153,3 +1153,26 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .report-page .device-speed-intro { break-after: avoid; }
   .report-page .device-speed-grid { break-inside: avoid; }
 }
+
+/* Make actual Lighthouse captures legible rather than tiny decorative
+   thumbnails; use side-by-side comparison on A4 when both devices fit. */
+.report-page .device-capture > img { width: 178px; height: 138px; }
+.report-page .device-capture figcaption { font-size: 11px; }
+@media (max-width: 420px) {
+  .report-page .device-capture { flex-direction: column; align-items: flex-start; }
+  .report-page .device-capture > img { width: 100%; height: 138px; }
+}
+@media print {
+  .report-page .device-speed-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .report-page .device-speed-card { padding: 11px; border-radius: 9px; }
+  .report-page .device-speed-title h3 { font-size: 12px; }
+  .report-page .device-speed-icon { width: 26px; height: 26px; flex-basis: 26px; }
+  .report-page .device-test-url { white-space: normal; overflow-wrap: anywhere; font-size: 7.5px; }
+  .report-page .device-capture { display: grid; justify-items: center; padding: 5px; gap: 4px; }
+  .report-page .device-capture > img { width: 100%; height: 108px; border: 0; }
+  .report-page .device-capture figcaption { font-size: 7.5px; text-align: center; }
+  .report-page .device-metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+  .report-page .device-metric { padding: 5px; }
+  .report-page .device-metric span { min-height: 17px; font-size: 7.5px; }
+  .report-page .device-metric strong { font-size: 10px; }
+}
