@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -32,6 +32,8 @@ import { Link } from "wouter";
 import Brand from "@/components/Brand";
 import WebsiteBrandMark from "@/components/WebsiteBrandMark";
 import { trpc } from "@/lib/trpc";
+import { prepareReportPrint } from "@/lib/prepareReportPrint";
+import { toast } from "sonner";
 import { currentReport, saveQuickReport } from "@/lib/auditHistory";
 import { safeAuditObservations } from "@shared/audit";
 import type { AuditCategory, AuditCheck, AuditReport as ReportData, AuditStatus, DevicePerformance } from "@shared/audit";
@@ -100,16 +102,20 @@ const statusConfig: Record<AuditStatus, { label: string; icon: typeof CheckCircl
 function EvidenceImage({ dataUrl }: { dataUrl: string }) {
   const [failed, setFailed] = useState(false);
   return failed ? <small className="observed-image-unavailable">Image preview unavailable; source observation retained.</small> :
-    <img className="observed-image" src={dataUrl} alt="Image referenced by the observed HTML finding" onError={() => setFailed(true)} />;
+    <><img className="observed-image" src={dataUrl} loading="eager" decoding="sync" alt="Image referenced by the observed HTML finding" onError={() => setFailed(true)} /><small className="observed-image-unavailable print-image-fallback">Image preview unavailable; source observation retained.</small></>;
 }
 
 function ObservedEvidence({ check }: { check: AuditCheck }) {
   const samples = safeAuditObservations(check.observations);
-  if (!samples.length || !["warning", "fail"].includes(check.status)) return null;
+  const capturedImages = samples.filter(sample => sample.imageDataUrl).length;
+  if (!["warning", "fail"].includes(check.status)) return null;
+  if (!samples.length) return check.id === "image-alt" && check.affectedUrls?.length
+    ? <div className="observed-evidence"><strong>No image previews were captured in this report.</strong><small className="observed-note">Run another scan for current source evidence and available image previews. This may be an older saved report.</small></div>
+    : null;
   return <div className="observed-evidence">
-    <div className="observed-evidence-heading"><FileSearch size={15} /><strong>Observed evidence</strong><span>Representative scan samples</span></div>
+    <div className="observed-evidence-heading"><FileSearch size={15} /><strong>Observed evidence</strong><span>{check.id === "image-alt" ? (capturedImages ? capturedImages + " captured image" + (capturedImages === 1 ? "" : "s") : "Source evidence only · no image captured") : "Representative scan samples"}</span></div>
     {samples.map((sample, index) => <div className="observed-sample" key={index}>
-      {sample.imageDataUrl && <EvidenceImage dataUrl={sample.imageDataUrl} />}
+      {sample.imageDataUrl && <EvidenceImage key={sample.imageDataUrl} dataUrl={sample.imageDataUrl} />}
       <div className="observed-sample-body">
         <span className="observed-kind">{sample.kind === "html" ? "HTML observation · normalized" : "HTTP / response observation"}</span>
         <code>{sample.text}</code>
@@ -225,6 +231,36 @@ export default function AuditReport() {
   const [category, setCategory] = useState<AuditCategory | "All categories">("All categories");
   const [selectedPageUrl, setSelectedPageUrl] = useState<string | null>(null);
   const audit = trpc.audit.run.useMutation();
+  const printing = useRef(false);
+  const [preparingPrint, setPreparingPrint] = useState(false);
+  const printReport = async () => {
+    if (printing.current) return;
+    printing.current = true;
+    setPreparingPrint(true);
+    try {
+      const images = Array.from(document.querySelectorAll<HTMLImageElement>(".report-page .print-only img"));
+      const missing = await prepareReportPrint(images);
+      if (missing) toast.info("Some image previews could not be prepared. The PDF retains the underlying source evidence.");
+      // Give the browser a frame to apply fallback styles before its snapshot.
+      await new Promise<void>(resolve => { const timer = setTimeout(resolve, 100); requestAnimationFrame(() => { clearTimeout(timer); resolve(); }); });
+      window.print();
+    } finally {
+      printing.current = false;
+      setPreparingPrint(false);
+    }
+  };
+
+  useEffect(() => {
+    const beforePrint = () => {
+      if (printing.current) return; // app export already completed its bounded decode gate
+      for (const image of document.querySelectorAll<HTMLImageElement>(".report-page .print-only img")) {
+        if (!image.complete || !image.naturalWidth) image.dataset.printUnavailable = "true";
+        else delete image.dataset.printUnavailable;
+      }
+    };
+    window.addEventListener("beforeprint", beforePrint);
+    return () => window.removeEventListener("beforeprint", beforePrint);
+  }, []);
 
   useEffect(() => {
     if (!selectedPageUrl) return;
@@ -282,7 +318,7 @@ export default function AuditReport() {
 
   return (
     <div className="report-page">
-      <header className="report-header print-hide"><div className="report-header-inner"><Brand /><div className="report-header-actions"><Link href="/history" className="report-back">History</Link><Link href="/" className="report-back"><ArrowLeft size={15} /> New checkup</Link><button className="outline-button" onClick={() => window.print()}><Printer size={15} /> Print / Save PDF</button></div></div></header>
+      <header className="report-header print-hide"><div className="report-header-inner"><Brand /><div className="report-header-actions"><Link href="/history" className="report-back">History</Link><Link href="/" className="report-back"><ArrowLeft size={15} /> New checkup</Link><button className="outline-button" onClick={printReport} disabled={preparingPrint || audit.isPending}><Printer size={15} /> {preparingPrint ? "Preparing PDF…" : "Print / Save PDF"}</button></div></div></header>
       <main className="report-container">
         <div className="report-breadcrumb print-hide"><Link href="/">SEO Checkup</Link><span>/</span><span>Audit report</span></div>
         <section className="pdf-cover print-only" aria-label="PDF report summary">
@@ -348,7 +384,7 @@ export default function AuditReport() {
         </section>
         <div className="report-title-row">
           <div className="report-subject"><WebsiteBrandMark brandImage={report.brandImage} websiteUrl={report.finalUrl} /><div className="report-subject-copy"><span className="section-kicker">WEBSITE HEALTH REPORT</span><h1>SEO audit <span>overview</span></h1><p className="report-domain"><Globe2 size={15} /><a href={report.finalUrl} target="_blank" rel="noreferrer">{new URL(report.finalUrl).host}</a><span>·</span><span>Scanned {scannedDate}</span></p></div></div>
-          <div className="report-title-actions print-hide"><button className="outline-button" onClick={runAgain} disabled={audit.isPending}>{audit.isPending ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />} {report.crawl.crawlLimit > 25 ? "Quick recheck" : "Run again"}</button><button className="primary-button" onClick={() => window.print()}><FileDown size={15} /> Export report</button></div>
+          <div className="report-title-actions print-hide"><button className="outline-button" onClick={runAgain} disabled={audit.isPending}>{audit.isPending ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />} {report.crawl.crawlLimit > 25 ? "Quick recheck" : "Run again"}</button><button className="primary-button" onClick={printReport} disabled={preparingPrint || audit.isPending}><FileDown size={15} /> {preparingPrint ? "Preparing PDF…" : "Export report"}</button></div>
         </div>
         {audit.error && <div className="report-error" role="alert">{audit.error.message}</div>}
 
@@ -423,7 +459,7 @@ export default function AuditReport() {
           <div className="pages-table-wrap"><table className="pages-table"><thead><tr><th>Page</th><th>HTTP</th><th>Score</th><th>Findings</th><th>Depth</th><th>Inbound</th><th>Response</th><th className="print-hide">Details</th></tr></thead><tbody>{report.pages.map(page => <tr key={page.url}><td><a href={page.url} target="_blank" rel="noreferrer" className="page-title-link"><span>{page.title}</span><small>{page.url}</small><small className="page-description">{page.metaDescription || "No meta description found"}</small></a></td><td><span className={`http-pill ${page.statusCode < 400 ? "http-ok" : "http-bad"}`}>{page.statusCode}</span></td><td><strong style={{ color: scoreColor(page.score) }}>{page.score}</strong></td><td>{page.issues} issue{page.issues === 1 ? "" : "s"}{page.orphan ? <span className="orphan-pill">orphan</span> : null}</td><td>{page.crawlDepth}</td><td>{page.inboundInternalLinks}</td><td>{page.loadMs.toLocaleString()} ms</td><td className="print-hide"><button className="page-details-button" onClick={() => setSelectedPageUrl(page.url)} aria-label={`View checks for ${page.title}`}>View checks</button></td></tr>)}</tbody></table></div>
           <div className="pdf-page-list print-only" aria-label="Scanned page inventory">{report.pages.map(page => <article className="pdf-page-card" key={`pdf-page-${page.url}`}><h3>{page.title || "Untitled page"}</h3><a href={page.url}>{page.url}</a><p>{page.metaDescription || "No meta description found"}</p><div className="pdf-page-metrics"><span><strong>HTTP</strong> {page.statusCode}</span><span><strong>Score</strong> {page.score}/100</span><span><strong>Findings</strong> {page.issues}{page.orphan ? " · orphan" : ""}</span><span><strong>Depth</strong> {page.crawlDepth}</span><span><strong>Inbound</strong> {page.inboundInternalLinks}</span><span><strong>Response</strong> {page.loadMs.toLocaleString()} ms</span></div></article>)}</div>
           <div className={`crawl-coverage ${report.crawl.complete ? "coverage-complete" : "coverage-capped"}`}><Info size={14} /><span>{report.crawl.complete ? `Complete discoverable crawl finished: ${report.summary.pagesScanned} pages were scanned.` : `This report covers a partial crawl of ${report.summary.pagesScanned} pages (time, fetch or crawl limits); ${report.crawl.pagesSkipped} discovered URL${report.crawl.pagesSkipped === 1 ? " was" : "s were"} not scanned.`} {report.crawl.blockedByRobots ? `${report.crawl.blockedByRobots} URL${report.crawl.blockedByRobots === 1 ? " was" : "s were"} blocked by robots.txt.` : ""} {report.metrics.coreWebVitals.note}</span></div>
-          <div className="export-note print-hide"><span><CheckCircle2 size={16} /> Want a shareable copy?</span><button onClick={() => window.print()}>Print or save as PDF <ArrowUpRight size={14} /></button></div>
+          <div className="export-note print-hide"><span><CheckCircle2 size={16} /> Want a shareable copy?</span><button onClick={printReport} disabled={preparingPrint || audit.isPending}>{preparingPrint ? "Preparing PDF…" : "Print or save as PDF"} <ArrowUpRight size={14} /></button></div>
         </section>
 
         <footer className="report-footer print-hide"><Brand /><span>Auditly reports what this scan could observe at the time it ran.</span><Link href="/">Run another website checkup <ArrowUpRight size={13} /></Link></footer>

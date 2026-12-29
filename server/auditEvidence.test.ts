@@ -32,7 +32,7 @@ describe("evidence extraction and limits", () => {
     const samples = await collectImageEvidence(candidates, fetcher, Date.now() + 1000);
     expect(samples).toHaveLength(3);
     expect(samples.filter(item => item.imageDataUrl)).toHaveLength(2);
-    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledTimes(3);
     fetcher.mockResolvedValue({status: 200, headers: new Headers({"content-type": "image/png"}), body: Buffer.alloc(AUDIT_EVIDENCE_IMAGE_MAX_BYTES + 1), truncated: false});
     expect((await collectImageEvidence(candidates, fetcher, Date.now() + 1000)).every(item => !item.imageDataUrl)).toBe(true);
     expect((await collectImageEvidence(candidates, fetcher, Date.now() - 1)).every(item => !item.imageDataUrl)).toBe(true);

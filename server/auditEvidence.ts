@@ -83,25 +83,25 @@ export async function collectImageEvidence(candidates: ImageEvidenceCandidate[],
     .sort((a, b) => Number(!!b.srcUrl) - Number(!!a.srcUrl))
     .slice(0, AUDIT_EVIDENCE_MAX_SAMPLES);
   // At most 3 requests (no redirects), each 48 KiB, and at most 2 embedded images.
-  // Sequential fetches bound network use; the shared deadline bounds total delay.
-  let images = 0;
-  const result: AuditObservation[] = [];
-  for (const candidate of chosen) {
+  // Run the bounded attempts concurrently under one deadline, so one slow CDN
+  // response does not consume every other candidate's chance to complete.
+  const result = await Promise.all(chosen.map(async candidate => {
     const sample = observation("html", candidate.sourceUrl, candidate.text);
-    if (!sample) continue;
-    if (candidate.srcUrl && images < 2 && Date.now() < end) {
+    if (!sample) return null;
+    if (candidate.srcUrl && Date.now() < end) {
       try {
-        const response = await fetcher(candidate.srcUrl, Math.min(end, Date.now() + 750));
+        const response = await fetcher(candidate.srcUrl, end);
         if (response.status === 200 && !response.truncated && response.body.length <= AUDIT_EVIDENCE_IMAGE_MAX_BYTES) {
           const mime = validatedRaster(response.body, response.headers.get("content-type"));
-          if (mime && mime !== "image/x-icon") {
-            sample.imageDataUrl = "data:" + mime + ";base64," + response.body.toString("base64");
-            images++;
-          }
+          if (mime && mime !== "image/x-icon") sample.imageDataUrl = "data:" + mime + ";base64," + response.body.toString("base64");
         }
       } catch { /* Optional image unavailable; preserve actual source observation. */ }
     }
-    result.push(sample);
-  }
-  return result;
+    return sample;
+  }));
+  let images = 0;
+  return result.filter((sample): sample is AuditObservation => !!sample).map(sample => {
+    if (sample.imageDataUrl && ++images > 2) delete sample.imageDataUrl;
+    return sample;
+  });
 }

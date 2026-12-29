@@ -1075,3 +1075,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .report-page .observed-sample code { font-size: 8px; }
   .report-page .observed-sample small, .report-page .observed-note, .report-page .observed-image-unavailable { font-size: 7.5px; }
 }
+
+/* Failed/late data images must not leave an empty tile in the exported PDF. */
+.report-page .print-image-fallback { display: none; }
+@media print {
+  .report-page img[data-print-unavailable="true"] { display: none !important; }
+  .report-page img[data-print-unavailable="true"] + .print-image-fallback { display: block; }
+  .report-page .website-brand-mark:has(img[data-print-unavailable="true"]) > .website-brand-caption:not(.print-image-fallback) { display: none; }
+  .report-page .website-brand-mark:has(img[data-print-unavailable="true"]) > .print-image-fallback { display: block; }
+}
