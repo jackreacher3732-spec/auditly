@@ -18,10 +18,10 @@ export default function WebsiteBrandMark({ brandImage, websiteUrl }: { brandImag
   return (
     <div className="website-brand-mark" data-brand-kind={image?.kind ?? "initials"} title={label}>
       <div className="website-brand-art">
-        {image ? <img src={image.dataUrl} alt={label} onError={() => setFailedSource(image.dataUrl)} /> :
+        {image ? <><img src={image.dataUrl} loading="eager" decoding="sync" alt={label} onError={() => setFailedSource(image.dataUrl)} /><span className="website-brand-initials print-image-fallback" aria-label={domainInitials(websiteUrl) + " — domain initials"}>{domainInitials(websiteUrl)}</span></> :
           <span className="website-brand-initials" role="img" aria-label={domainInitials(websiteUrl) + " — domain initials"}>{domainInitials(websiteUrl)}</span>}
       </div>
-      <span className="website-brand-caption">{label}</span>
+      <span className="website-brand-caption">{label}</span>{image && <span className="website-brand-caption print-image-fallback">Domain initials</span>}
     </div>
   );
 }
