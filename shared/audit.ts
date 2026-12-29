@@ -22,6 +22,48 @@ export interface AuditCheck {
   affectedPages: number;
   exampleUrl: string;
   affectedUrls?: string[];
+  observations?: AuditObservation[];
+}
+
+export const AUDIT_EVIDENCE_IMAGE_MAX_BYTES = 48 * 1024;
+export const AUDIT_EVIDENCE_MAX_SAMPLES = 3;
+
+export interface AuditObservation {
+  kind: "html" | "http";
+  sourceUrl: string;
+  text: string;
+  imageDataUrl?: string;
+}
+
+/** Display only public URL components, never credentials, query or fragments. */
+export function evidenceUrl(value: string, base?: string): string {
+  try {
+    const url = new URL(value, base);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return "";
+    return (url.origin + url.pathname).slice(0, 240);
+  } catch { return ""; }
+}
+
+export function evidenceText(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ")
+    .replace(/https?:\/\/[^\s<>"']+/gi, url => evidenceUrl(url) || "[URL omitted]")
+    .replace(/\?[^\s<>"']+/g, "?[query omitted]")
+    .replace(/\s+/g, " ").trim().slice(0, 360);
+}
+
+/** Saved reports may be modified. Only allow small self-contained raster sources. */
+export function safeAuditObservations(value: unknown): AuditObservation[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, AUDIT_EVIDENCE_MAX_SAMPLES).flatMap(item => {
+    if (!item || !["html", "http"].includes(item.kind) || typeof item.text !== "string" || typeof item.sourceUrl !== "string") return [];
+    const sourceUrl = evidenceUrl(item.sourceUrl);
+    const text = evidenceText(item.text);
+    if (!sourceUrl || !text) return [];
+    const url = typeof item.imageDataUrl === "string" && item.imageDataUrl.length <= Math.ceil(AUDIT_EVIDENCE_IMAGE_MAX_BYTES / 3) * 4 + 40
+      && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(item.imageDataUrl)
+      && item.imageDataUrl.split(",")[1].length % 4 === 0 ? item.imageDataUrl : undefined;
+    return [{ kind: item.kind as AuditObservation["kind"], sourceUrl, text, ...(url ? { imageDataUrl: url } : {}) }];
+  });
 }
 
 export interface AuditPage {

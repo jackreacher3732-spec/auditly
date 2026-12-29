@@ -33,6 +33,7 @@ import Brand from "@/components/Brand";
 import WebsiteBrandMark from "@/components/WebsiteBrandMark";
 import { trpc } from "@/lib/trpc";
 import { currentReport, saveQuickReport } from "@/lib/auditHistory";
+import { safeAuditObservations } from "@shared/audit";
 import type { AuditCategory, AuditCheck, AuditReport as ReportData, AuditStatus, DevicePerformance } from "@shared/audit";
 const CURRENT_AUDIT_REPORT_VERSION = 6;
 
@@ -96,6 +97,33 @@ const statusConfig: Record<AuditStatus, { label: string; icon: typeof CheckCircl
   info: { label: "Not measured", icon: Info, className: "status-info" },
 };
 
+function EvidenceImage({ dataUrl }: { dataUrl: string }) {
+  const [failed, setFailed] = useState(false);
+  return failed ? <small className="observed-image-unavailable">Image preview unavailable; source observation retained.</small> :
+    <img className="observed-image" src={dataUrl} alt="Image referenced by the observed HTML finding" onError={() => setFailed(true)} />;
+}
+
+function ObservedEvidence({ check }: { check: AuditCheck }) {
+  const samples = safeAuditObservations(check.observations);
+  if (!samples.length || !["warning", "fail"].includes(check.status)) return null;
+  return <div className="observed-evidence">
+    <div className="observed-evidence-heading"><FileSearch size={15} /><strong>Observed evidence</strong><span>Representative scan samples</span></div>
+    {samples.map((sample, index) => <div className="observed-sample" key={index}>
+      {sample.imageDataUrl && <EvidenceImage dataUrl={sample.imageDataUrl} />}
+      <div className="observed-sample-body">
+        <span className="observed-kind">{sample.kind === "html" ? "HTML observation · normalized" : "HTTP / response observation"}</span>
+        <code>{sample.text}</code>
+        <small>{sample.sourceUrl}</small>
+      </div>
+    </div>)}
+    <small className="observed-note">{check.id === "image-alt" ? "Images are captured public assets, not screenshots. Empty alt text may be correct for decorative images." : "URL query strings and fragments are omitted."}</small>
+  </div>;
+}
+
+function redundantEvidence(check: AuditCheck) {
+  return ["page-title", "meta-description"].includes(check.id) && safeAuditObservations(check.observations).length > 0;
+}
+
 function FindingCard({ check }: { check: AuditCheck }) {
   const [open, setOpen] = useState(false);
   const [showAllUrls, setShowAllUrls] = useState(false);
@@ -124,16 +152,17 @@ function FindingCard({ check }: { check: AuditCheck }) {
         <span className={`finding-chevron ${open ? "rotated" : ""}`}><ChevronDown size={19} /></span>
       </button>
       {open && <div className="signature-details">
-        <div className="signature-illustration" aria-hidden="true">
+        {!["warning", "fail"].includes(check.status) && <div className="signature-illustration" aria-hidden="true">
           <div className="signature-orbit signature-orbit-one" /><div className="signature-orbit signature-orbit-two" />
           <div className="signature-browser"><div className="signature-browser-bar"><i/><i/><i/></div><div className="signature-browser-line"/><div className="signature-browser-line short"/><div className="signature-browser-line"/></div>
           <div className="signature-illustration-badge">{isNoindex ? <EyeOff size={37} /> : <Icon size={37} />}</div>
-        </div>
+        </div>}
         <div className="signature-story">
-          <div className="signature-step"><span className="signature-step-icon"><FileSearch size={19}/></span><div><strong>Finding</strong><p>{check.details}</p>{check.evidence && <small className="signature-evidence">{check.evidence}</small>}</div></div>
+          <div className="signature-step"><span className="signature-step-icon"><FileSearch size={19}/></span><div><strong>Finding</strong><p>{check.details}</p>{check.evidence && !redundantEvidence(check) && <small className="signature-evidence">{check.evidence}</small>}</div></div>
           <div className="signature-step"><span className="signature-step-icon"><Wrench size={19}/></span><div><strong>Recommended fix</strong><p>{check.recommendation}</p></div></div>
           {impact && <div className="signature-step"><span className="signature-step-icon"><TrendingDown size={19}/></span><div><strong>Potential impact</strong><p>{impact}</p></div></div>}
         </div>
+        <ObservedEvidence check={check} />
         <div className="signature-urls">
           <div className="signature-urls-heading"><span className="signature-urls-icon"><Link2 size={17}/></span><strong>Affected URLs</strong><span className="signature-url-count">{affectedUrls.length}</span></div>
           {affectedUrls.length > 0 && <div className="signature-url-preview">{affectedUrls.slice(0, 2).map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer" title={url}><span>{url}</span><ExternalLink size={14}/></a>)}</div>}
@@ -379,7 +408,8 @@ export default function AuditReport() {
               return <article className={`pdf-check-row pdf-${item.status}`} key={`pdf-${item.id}`}>
                 <div className="pdf-check-top"><div><span>{item.category}</span><h3>{item.title}</h3></div><strong>{config.label}{item.status === "warning" || item.status === "fail" ? " · " + item.severity : ""}</strong></div>
                 <p>{item.details}</p>
-                {item.evidence && <p className="pdf-check-evidence"><strong>Evidence:</strong> {item.evidence}</p>}
+                {item.evidence && !redundantEvidence(item) && <p className="pdf-check-evidence"><strong>Evidence:</strong> {item.evidence}</p>}
+                <ObservedEvidence check={item} />
                 {item.status !== "pass" && <p className="pdf-check-recommendation"><strong>Recommended action:</strong> {item.recommendation}</p>}
                 {urls.length > 0 && <div className="pdf-check-urls"><strong>Affected pages ({urls.length}):</strong><ul>{urls.map(url => <li key={url}><a href={url}>{url}</a></li>)}</ul></div>}
               </article>;

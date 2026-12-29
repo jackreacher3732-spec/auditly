@@ -7,9 +7,11 @@ import { AUDIT_BUDGET_MS, deadlineSignal, remainingMs, withSignal } from "./audi
 import { TRPCError } from "@trpc/server";
 import { runPageSpeedDiagnostics } from "./pagespeed";
 import { collectBrandImage, findBrandCandidates, rasterMime, type BrandCandidate } from "./auditBrand";
-import { AUDIT_BRAND_MAX_BYTES } from "../shared/audit";
+import { collectImageEvidence, findImageEvidence, observation, type ImageEvidenceCandidate } from "./auditEvidence";
+import { AUDIT_BRAND_MAX_BYTES, AUDIT_EVIDENCE_IMAGE_MAX_BYTES, evidenceUrl } from "../shared/audit";
 import type {
   AuditBrandImage,
+  AuditObservation,
   AuditCategory,
   AuditCheck,
   AuditPage,
@@ -50,6 +52,7 @@ type PageLinkProfile = { internal: number; externalFollow: number; externalNofol
 type PageResult = {
   page: AuditPage;
   brandCandidates?: BrandCandidate[];
+  imageEvidence?: ImageEvidenceCandidate[];
   linkProfile: PageLinkProfile;
   checks: AuditCheck[];
   anchors: string[];
@@ -764,7 +767,22 @@ async function analyzePage(url: string, deadline: number, captureBrand = false):
   if (captureBrand) {
     try { brandCandidates = findBrandCandidates(html, final); } catch { /* optional homepage metadata */ }
   }
-  return { page, checks: pageChecks, anchors, linkProfile, brandCandidates, finalUrl: final, truncated: fetched.truncated };
+  // Evidence only for checks that actually identified a problem. Preserve scores.
+  const observe = (id: string, kind: AuditObservation["kind"], text: string) => {
+    const item = pageChecks.find(check => check.id === id);
+    const sample = observation(kind, final, text);
+    if (item && sample && (item.status === "fail" || item.status === "warning")) item.observations = [sample];
+  };
+  observe("page-title", "html", title ? "<title>" + title + "</title>" : "No non-empty <title> detected in the fetched HTML.");
+  observe("meta-description", "html", description ? '<meta name="description" content="' + description + '">' : "No non-empty meta description detected in the fetched HTML.");
+  observe("h1-heading", "html", h1s.length ? h1s.slice(0, 3).map(value => "<h1>" + value + "</h1>").join(" · ") : "No <h1> detected in the fetched HTML.");
+  observe("canonical", "html", canonicalLinks.length ? canonicalLinks.slice(0, 3).map(value => '<link rel="canonical" href="' + ((value && evidenceUrl(value, final)) || "[empty or unsupported URL]") + '">').join(" · ") : "No rel=canonical link detected in the fetched HTML.");
+  observe("indexability", /\bnoindex\b/.test(xRobots) ? "http" : "html", /\bnoindex\b/.test(xRobots) ? "X-Robots-Tag: noindex (observed response directive)" : "noindex detected in robots/googlebot HTML metadata");
+  observe("mobile-viewport", "html", "No viewport meta declaration detected in the fetched HTML.");
+  observe("hsts", "http", "Strict-Transport-Security header absent from observed response.");
+  observe("server-response", "http", "Observed HTTP " + fetched.status + " · response " + fetched.elapsedMs + " ms");
+  const imageEvidence = missingAlt ? findImageEvidence(html, final) : [];
+  return { page, checks: pageChecks, anchors, linkProfile, brandCandidates, imageEvidence, finalUrl: final, truncated: fetched.truncated };
 }
 
 function uniqueInternalUrls(values: string[], base: string): string[] {
@@ -894,8 +912,8 @@ export const DEEP_CRAWL_LIMIT = 100;
 export interface AuditCrawlState {
   inputUrl: string;
   root: PageResult;
-  robots: { result: Pick<FetchResult, "status" | "body" | "truncated"> | null; error?: string };
-  sitemap: { result: Pick<FetchResult, "status" | "body"> | null; url: string; locs: string[]; documents: number; complete: boolean };
+  robots: { result: (Pick<FetchResult, "status" | "body" | "truncated"> & { contentType?: string; finalUrl?: string }) | null; error?: string };
+  sitemap: { result: (Pick<FetchResult, "status" | "body"> & { contentType?: string; finalUrl?: string }) | null; url: string; locs: string[]; documents: number; complete: boolean };
   discovered: string[];
   discoveryCapped: boolean;
   depthByUrl: Record<string, number>;
@@ -927,10 +945,14 @@ async function prepareCrawl(input: URL, root: PageResult, robotsDeadline: number
   const robots = { result: fetchedRobots.result ? {
     status: fetchedRobots.result.status, body: fetchedRobots.result.body,
     truncated: fetchedRobots.result.truncated,
+    contentType: fetchedRobots.result.headers.get("content-type")?.slice(0, 120),
+    finalUrl: evidenceUrl(fetchedRobots.result.finalUrl),
   } : null, error: fetchedRobots.error };
   const sitemap = { ...fetchedSitemap, locs: uniqueInternalUrls(fetchedSitemap.locs, baseUrl),
     result: fetchedSitemap.result ? {
       status: fetchedSitemap.result.status,
+      contentType: fetchedSitemap.result.headers.get("content-type")?.slice(0, 120),
+      finalUrl: evidenceUrl(fetchedSitemap.result.finalUrl),
       body: /<(?:urlset|sitemapindex)\b/i.test(fetchedSitemap.result.body) ? "<urlset>" : "",
     } : null,
   };
@@ -1023,6 +1045,11 @@ async function assembleAuditReport(state: AuditCrawlState, linkDeadline: number,
   // A deep crawl resumed from a pre-v6 checkpoint may have no link counts.
   // Do not report a misleading partial total for those saved scans.
   const linkProfile = allResults.every(result => result.linkProfile) ? allResults.reduce<PageLinkProfile>((total, result) => ({ internal: total.internal + result.linkProfile.internal, externalFollow: total.externalFollow + result.linkProfile.externalFollow, externalNofollow: total.externalNofollow + result.linkProfile.externalNofollow }), { internal: 0, externalFollow: 0, externalNofollow: 0 }) : null;
+  const imageEvidencePromise = collectImageEvidence(
+    allResults.flatMap(result => result.imageEvidence ?? []),
+    (url, deadline) => fetchPublicResponse(url, deadline, "GET", { rasterOnly: true, maxBytes: AUDIT_EVIDENCE_IMAGE_MAX_BYTES, maxRedirects: 0 }),
+    linkDeadline
+  ).catch(() => []);
   const pageUrlSet = new Set(allResults.map(result => result.page.url));
   const inboundCounts = new Map<string, number>(allResults.map(result => [result.page.url, 0]));
   for (const result of allResults) {
@@ -1228,7 +1255,7 @@ return true;
     sitemapGapCount ? [...sitemapOnlyUrls.slice(0, 4), ...pages.filter(page => !sitemapSet.has(page.url)).slice(0, 4).map(page => page.url)].join(" · ") : undefined));
 
   const brokenStatus: AuditStatus = broken.length > 0 ? (broken.length >= 3 ? "fail" : "warning") : serverErrors.length > 0 ? "warning" : unverifiable.length || linkResults.length < allInternalLinks.length ? "info" : "pass";
-  const brokenEvidence = broken.slice(0, 4).map(item => `${item.status} ${item.url}`).join(" · ");
+  const brokenEvidence = broken.slice(0, 4).map(item => `${item.status} ${evidenceUrl(item.url) || "[URL omitted]"}`).join(" · ");
   globalChecks.push(check("broken-internal-links", "Broken internal links", "Technical SEO", brokenStatus, broken.length >= 3 ? "high" : "medium",
     broken.length ? `${broken.length} of ${linkResults.length} checked internal links returned 404 or 410.${brokenEvidence ? ` ${brokenEvidence}` : ""}` : serverErrors.length ? `${serverErrors.length} discovered internal link${serverErrors.length === 1 ? "" : "s"} returned a server error.` : `No 404/410 responses were found in ${linkResults.length} checked internal links. ${allInternalLinks.length - linkResults.length} discovered links were not checked.${unverifiable.length ? ` ${unverifiable.length} link${unverifiable.length === 1 ? " was" : "s were"} not verifiable.` : ""}`,
     "Update, redirect, or remove links that lead to missing pages; verify links that blocked automated checks.", baseUrl));
@@ -1250,6 +1277,17 @@ return true;
 
   const groups = [root.checks, ...extraPages.map(page => page.checks), globalChecks];
   const checks = aggregateChecks(groups);
+  const addObservations = (id: string, samples: (AuditObservation | null)[]) => {
+    const finding = checks.find(item => item.id === id);
+    const valid = samples.filter((sample): sample is AuditObservation => !!sample).slice(0, 3);
+    if (finding && valid.length && (finding.status === "warning" || finding.status === "fail")) finding.observations = valid;
+  };
+  addObservations("image-alt", await imageEvidencePromise);
+  addObservations("broken-internal-links", [...broken, ...serverErrors].slice(0, 3).map(item => observation("http", item.url, "Observed HTTP " + item.status)));
+  addObservations("robots-txt", [observation("http", robots.result?.finalUrl ?? new URL("/robots.txt", baseUrl).href,
+    (robots.result ? "Observed HTTP " + robots.result.status + " · " + (robots.result.contentType ?? "unknown content type") : "No successful HTTP response observed") + (disallowsAll ? " · observed User-agent: * / Disallow: /" : ""))]);
+  addObservations("sitemap", [observation("http", sitemap.result?.finalUrl ?? sitemap.url,
+    sitemap.result ? "Observed HTTP " + sitemap.result.status + " · " + (sitemap.result.contentType ?? "unknown content type") + " · no readable XML sitemap detected" : "No successful sitemap response observed")]);
   const categoriesSummary = categories.map(category => {
     const selected = checks.filter(item => item.category === category);
     return {
