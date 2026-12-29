@@ -988,7 +988,9 @@ async function assembleAuditReport(state: AuditCrawlState, linkDeadline: number,
   const crawlComplete = !state.discoveryCapped && !root.truncated && root.anchors.length < MAX_DISCOVERED_LINKS && extraPages.every(page => !page.truncated && page.anchors.length < MAX_DISCOVERED_LINKS) && queue.length === 0 && pagesSkipped === 0 && sitemap.complete && !robots.error && !robots.result?.truncated && discovered.length < state.crawlLimit;
   root.page.crawlDepth = 0;
   const allResults = [root, ...extraPages];
-  const linkProfile = allResults.reduce<PageLinkProfile>((total, result) => ({ internal: total.internal + (result.linkProfile?.internal ?? 0), externalFollow: total.externalFollow + (result.linkProfile?.externalFollow ?? 0), externalNofollow: total.externalNofollow + (result.linkProfile?.externalNofollow ?? 0) }), { internal: 0, externalFollow: 0, externalNofollow: 0 });
+  // A deep crawl resumed from a pre-v6 checkpoint may have no link counts.
+  // Do not report a misleading partial total for those saved scans.
+  const linkProfile = allResults.every(result => result.linkProfile) ? allResults.reduce<PageLinkProfile>((total, result) => ({ internal: total.internal + result.linkProfile.internal, externalFollow: total.externalFollow + result.linkProfile.externalFollow, externalNofollow: total.externalNofollow + result.linkProfile.externalNofollow }), { internal: 0, externalFollow: 0, externalNofollow: 0 }) : null;
   const pageUrlSet = new Set(allResults.map(result => result.page.url));
   const inboundCounts = new Map<string, number>(allResults.map(result => [result.page.url, 0]));
   for (const result of allResults) {

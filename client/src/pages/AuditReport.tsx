@@ -39,12 +39,12 @@ function readSavedReport(): ReportData | null {
   try {
     const report = currentReport();
     if (!report) return null;
-    if (!report?.metrics || report.version !== CURRENT_AUDIT_REPORT_VERSION) {
+    if (!report?.metrics || ![5, CURRENT_AUDIT_REPORT_VERSION].includes(report.version)) {
       sessionStorage.removeItem("auditly:last-report");
       return null;
     }
     report.pages = (report.pages ?? []).map(page => ({ ...page, metaDescription: page.metaDescription ?? "", checks: page.checks ?? [], crawlDepth: page.crawlDepth ?? 0, inboundInternalLinks: page.inboundInternalLinks ?? 0, orphan: page.orphan ?? false }));
-    report.crawl = { ...(report.crawl ?? {}), pagesDiscovered: report.crawl?.pagesDiscovered ?? report.pages.length, pagesSkipped: report.crawl?.pagesSkipped ?? 0, crawlLimit: report.crawl?.crawlLimit ?? report.pages.length, complete: report.crawl?.complete ?? true, blockedByRobots: report.crawl?.blockedByRobots ?? 0, maxDepth: report.crawl?.maxDepth ?? 0, orphanPages: report.crawl?.orphanPages ?? 0, duplicateTitleGroups: report.crawl?.duplicateTitleGroups ?? 0, duplicateMetaGroups: report.crawl?.duplicateMetaGroups ?? 0, sitemapOnlyUrls: report.crawl?.sitemapOnlyUrls ?? 0, crawledNotInSitemap: report.crawl?.crawledNotInSitemap ?? 0, linkProfile: report.crawl?.linkProfile ?? { internal: 0, externalFollow: 0, externalNofollow: 0 } };
+    report.crawl = { ...(report.crawl ?? {}), pagesDiscovered: report.crawl?.pagesDiscovered ?? report.pages.length, pagesSkipped: report.crawl?.pagesSkipped ?? 0, crawlLimit: report.crawl?.crawlLimit ?? report.pages.length, complete: report.crawl?.complete ?? true, blockedByRobots: report.crawl?.blockedByRobots ?? 0, maxDepth: report.crawl?.maxDepth ?? 0, orphanPages: report.crawl?.orphanPages ?? 0, duplicateTitleGroups: report.crawl?.duplicateTitleGroups ?? 0, duplicateMetaGroups: report.crawl?.duplicateMetaGroups ?? 0, sitemapOnlyUrls: report.crawl?.sitemapOnlyUrls ?? 0, crawledNotInSitemap: report.crawl?.crawledNotInSitemap ?? 0, linkProfile: report.crawl?.linkProfile ?? null };
     if (!report.metrics.devicePerformance) {
       const legacyResult = (strategy: "mobile" | "desktop"): DevicePerformance => ({
         strategy,
@@ -236,7 +236,7 @@ export default function AuditReport() {
   const categories = Array.from(new Set(report.checks.map(item => item.category)));
   const selectedPage = report.pages.find(page => page.url === selectedPageUrl) ?? null;
   const linkProfile = report.crawl.linkProfile;
-  const totalProfileLinks = linkProfile.internal + linkProfile.externalFollow + linkProfile.externalNofollow;
+  const totalProfileLinks = linkProfile ? linkProfile.internal + linkProfile.externalFollow + linkProfile.externalNofollow : 0;
   const severityOrder = { critical: 0, high: 1, medium: 2, low: 3 };
   const needsAction = report.checks.filter(item => item.status === "fail" || item.status === "warning");
   const actionPlan = [
@@ -263,7 +263,7 @@ export default function AuditReport() {
           <p className="pdf-cover-date">Scanned {scannedDate} · {report.crawl.complete ? "Complete discoverable crawl" : "Partial crawl"} · {report.summary.pagesScanned} pages scanned</p>
           <div className="pdf-cover-stats">
             <div><strong>{report.score}<small>/100</small></strong><span>Overall score</span></div>
-            <div><strong>{report.summary.pagesScanned}</strong><span>Pages checked</span></div>
+            <div><strong>{report.summary.pagesScanned}</strong><span>Pages scanned</span></div>
             <div><strong>{issueCount}</strong><span>Actionable findings</span></div>
             <div><strong>{report.crawl.brokenLinks}</strong><span>Broken links</span></div>
           </div>
@@ -279,7 +279,7 @@ export default function AuditReport() {
           </div>
           <div className="pdf-link-health">
             <div className="pdf-link-heading"><h2>Link profile</h2><span>Across scanned pages</span></div>
-            {totalProfileLinks > 0 ? <>
+            {linkProfile && totalProfileLinks > 0 ? <>
               <div className="pdf-link-stacked-bar" role="img" aria-label={`${linkProfile.internal} internal, ${linkProfile.externalFollow} external followed, and ${linkProfile.externalNofollow} external nofollow links found`}>
                 <span style={{ width: `${linkProfile.internal / totalProfileLinks * 100}%`, background: "#3878dc" }} />
                 <span style={{ width: `${linkProfile.externalFollow / totalProfileLinks * 100}%`, background: "#2a9b6d" }} />
@@ -290,7 +290,7 @@ export default function AuditReport() {
                 <span><i className="pdf-link-follow" />External · follow <strong>{linkProfile.externalFollow}</strong></span>
                 <span><i className="pdf-link-nofollow" />External · nofollow <strong>{linkProfile.externalNofollow}</strong></span>
               </div>
-            </> : <p className="pdf-link-empty">No HTTP/HTTPS links were found in the scanned pages.</p>}
+            </> : <p className="pdf-link-empty">{linkProfile ? "No HTTP/HTTPS links were found in the scanned pages." : "Link profile wasn’t collected for this scan. Run a fresh audit to calculate it."}</p>}
             <p className="pdf-link-note">Counts come from scanned HTML. “Follow” and “nofollow” reflect link attributes; external destinations are not probed.</p>
           </div>
           <div className="pdf-cover-priorities">
@@ -378,7 +378,7 @@ export default function AuditReport() {
                 <p>{item.details}</p>
                 {item.evidence && <p className="pdf-check-evidence"><strong>Evidence:</strong> {item.evidence}</p>}
                 {item.status !== "pass" && <p className="pdf-check-recommendation"><strong>Recommended action:</strong> {item.recommendation}</p>}
-                {urls.length > 0 && <p className="pdf-check-urls"><strong>Affected pages ({urls.length}):</strong> {urls.slice(0, 2).join(" · ")}{urls.length > 2 ? ` · and ${urls.length - 2} more in the online report` : ""}</p>}
+                {urls.length > 0 && <div className="pdf-check-urls"><strong>Affected pages ({urls.length}):</strong><ul>{urls.map(url => <li key={url}><a href={url}>{url}</a></li>)}</ul></div>}
               </article>;
             })}
           </div>
